@@ -31,15 +31,23 @@ type Diagnostic struct {
 	Code    string
 	Message string
 }
+
+// NormalizationVersion identifies the parsing semantics used for an upload.
+// Canonical per-record fingerprints remain comparable with older records.
+const NormalizationVersion = 2
+
 type Result struct {
-	Digest        string
-	Rows          int
-	Accepted      int
-	Quarantined   int
-	Errors        int
-	Sample        []domain.Evidence
-	Diagnostics   []Diagnostic
-	BalanceChecks []StatementBalance `json:",omitempty"`
+	NormalizationVersion int    `json:",omitempty"`
+	ProfileSHA256        string `json:",omitempty"`
+	Digest               string
+	Rows                 int
+	Accepted             int
+	Quarantined          int
+	Errors               int
+	Sample               []domain.Evidence
+	Diagnostics          []Diagnostic
+	BalanceChecks        []StatementBalance `json:",omitempty"`
+	StripeControl        *StripeControl     `json:",omitempty"`
 }
 
 const MaxDiagnostics = 200
@@ -157,6 +165,14 @@ func Parse(reader io.Reader, profile Profile, maxRows int, emit func(domain.Evid
 		return result, errors.New("report contains no data records")
 	}
 	result.Digest = hex.EncodeToString(hash.Sum(nil))
+	// encoding/json sorts string map keys. Hash the supplied profile without
+	// retaining arbitrary source headers or a receiving account identifier.
+	settings, err := json.Marshal(profile)
+	if err != nil {
+		return result, err
+	}
+	result.ProfileSHA256 = fmt.Sprintf("%x", sha256.Sum256(settings))
+	result.NormalizationVersion = NormalizationVersion
 	return result, nil
 }
 
@@ -167,8 +183,8 @@ func header(s string) string {
 
 func validateHeaders(p Profile, available map[string]int) string {
 	required := map[string][]string{
-		"stripe_itemized":  {"balance_transaction_id", "reporting_category", "currency", "gross", "fee", "net", "automatic_payout_id", "created_utc"},
-		"stripe_balance":   {"balance_transaction_id", "reporting_category", "currency", "gross", "fee", "net", "created_utc"},
+		"stripe_itemized":  {"balance_transaction_id", "reporting_category", "currency", "gross", "fee", "net", "automatic_payout_id"},
+		"stripe_balance":   {"balance_transaction_id", "reporting_category", "currency", "gross", "fee", "net"},
 		"bank_csv":         {"posting_date", "currency"},
 		"ledger_csv":       {"journal_id", "posting_id", "account", "timestamp", "external_reference", "amount", "currency", "side"},
 		"payout_control":   {"payout_id", "arrival_date", "currency", "amount"},
@@ -185,6 +201,9 @@ func validateHeaders(p Profile, available map[string]int) string {
 		if !has(key) {
 			return key
 		}
+	}
+	if (p.Format == "stripe_itemized" || p.Format == "stripe_balance") && !has("created_utc") && (!has("created") || p.TimeZone == "") {
+		return "created_utc or created with an explicit report time zone"
 	}
 	if p.Format == "bank_csv" && !has("amount") && (!has("credit") || !has("debit")) {
 		return "amount or both debit and credit"
@@ -345,6 +364,14 @@ func directional(currency, credit, debit string) (int64, error) {
 	return c - d, nil
 }
 
+var stripeCategories = map[string]string{
+	"charge": "charge_captured", "refund": "refund_issued", "refund_failure": "refund_reversed",
+	"partial_capture_reversal": "refund_issued", "dispute": "dispute_withdrawn", "dispute_reversal": "dispute_reversed",
+	"dispute_fee": "dispute_fee", "fee": "processing_fee", "stripe_fee": "processing_fee", "platform_earning": "processor_adjustment",
+	"adjustment": "processor_adjustment", "additional_network_cost": "processing_fee", "tax_fee": "processing_fee",
+	"payout": "payout_initiated", "payout_failure": "payout_failed", "payout_reversal": "payout_reversed",
+}
+
 func stripe(p Profile, loc *time.Location, get func(string) string, e domain.Evidence) (domain.Evidence, error) {
 	e.SourceID = Ref(get("balance_transaction_id"))
 	if e.SourceID == "" {
@@ -358,19 +385,19 @@ func stripe(p Profile, loc *time.Location, get func(string) string, e domain.Evi
 		e.Related = v
 	}
 	e.SourceCategory = categoryName(get("reporting_category"))
-	types := map[string]string{
-		"charge": "charge_captured", "refund": "refund_issued", "refund_failure": "refund_reversed",
-		"partial_capture_reversal": "refund_issued", "dispute": "dispute_withdrawn", "dispute_reversal": "dispute_reversed",
-		"dispute_fee": "dispute_fee", "fee": "processing_fee", "stripe_fee": "processing_fee", "platform_earning": "processor_adjustment",
-		"adjustment": "processor_adjustment", "additional_network_cost": "processing_fee", "tax_fee": "processing_fee",
-		"payout": "payout_initiated", "payout_failure": "payout_failed", "payout_reversal": "payout_reversed",
-	}
-	e.Category = types[e.SourceCategory]
+
+	e.Category = stripeCategories[e.SourceCategory]
 	if e.Category == "" {
 		e.Category = "unsupported"
 	}
 	var err error
-	e.Effective, err = stamp(get("created_utc"), p.DateLayout, loc)
+	if createdUTC := get("created_utc"); createdUTC != "" {
+		e.Effective, err = stamp(createdUTC, p.DateLayout, time.UTC)
+	} else if p.TimeZone != "" {
+		e.Effective, err = stamp(get("created"), p.DateLayout, loc)
+	} else {
+		return e, errors.New("Stripe created timestamp requires an explicit report time zone")
+	}
 	if err != nil {
 		return e, err
 	}
