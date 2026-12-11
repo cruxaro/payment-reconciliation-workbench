@@ -215,6 +215,91 @@ func TestPostgresStaleLeaseCannotCommit(t *testing.T) {
 	}
 }
 
+func TestPostgresHeartbeatAndFinalFenceDuringCommit(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "renewed lease commits"
+		if expire {
+			name = "expired lease rolls back"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			rel, left, right := createFixture(t, s)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			if err := s.Write(ctx, func(tx pgx.Tx) error {
+				_, err := Queue(ctx, tx, 1, RunInput{RelationshipID: rel.ID, From: from, To: from.AddDate(0, 0, 8)})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			job, err := s.Claim(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Pause after the match-group foreign key has checked the referenced job.
+			executeSQL(t, s, `CREATE FUNCTION wait_for_test_allocation() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN PERFORM pg_advisory_xact_lock(842676,71); RETURN NEW; END $$;
+ CREATE TRIGGER wait_for_test_allocation BEFORE INSERT ON allocation FOR EACH ROW EXECUTE FUNCTION wait_for_test_allocation()`)
+			barrier, err := s.DB.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer barrier.Release()
+			if _, err := barrier.Exec(ctx, `SELECT pg_advisory_lock(842676,71)`); err != nil {
+				t.Fatal(err)
+			}
+			defer barrier.Exec(context.Background(), `SELECT pg_advisory_unlock(842676,71)`)
+			done := make(chan error, 1)
+			go func() {
+				done <- s.CommitJob(ctx, job, rel, reconciliation.Result{Matches: []domain.Match{{Legs: []domain.Leg{
+					{EvidenceID: left, Side: "left", Units: 100}, {EvidenceID: right, Side: "right", Units: 100},
+				}}}})
+			}()
+			for {
+				var waiting bool
+				if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory'
+ AND classid=842676 AND objid=71 AND objsubid=2 AND NOT granted)`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("commit finished before the barrier: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			heartbeat, stop := context.WithTimeout(ctx, 2*time.Second)
+			if !s.renew(heartbeat, job, 50) {
+				stop()
+				t.Fatal("heartbeat could not renew while the financial transaction was writing allocations")
+			}
+			stop()
+			if expire {
+				executeSQL(t, s, `UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, job.ID)
+			}
+			if _, err := barrier.Exec(ctx, `SELECT pg_advisory_unlock(842676,71)`); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; (!expire && err != nil) || (expire && !errors.Is(err, domain.ErrLease)) {
+				t.Fatal(err)
+			}
+			var matches, audited int
+			if err := s.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM match_group WHERE job_id=$1),
+ (SELECT count(*) FROM audit_event WHERE action='run.completed')`, job.ID).Scan(&matches, &audited); err != nil {
+				t.Fatal(err)
+			}
+			if (expire && (matches != 0 || audited != 0)) || (!expire && (matches != 1 || audited != 1)) {
+				t.Fatal(matches, audited)
+			}
+		})
+	}
+}
+
 func TestPostgresPayoutFailureOutsideRunWindow(t *testing.T) {
 	s := openTest(t)
 	rel, left, _ := createFixture(t, s)

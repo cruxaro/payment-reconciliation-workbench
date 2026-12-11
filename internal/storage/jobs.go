@@ -321,7 +321,10 @@ func (s *Store) execute(parent context.Context, job Job) error {
 func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship, result reconciliation.Result) error {
 	return s.Write(ctx, func(tx pgx.Tx) error {
 		var active bool
-		err := tx.QueryRow(ctx, `SELECT state='running' AND attempt=$2 AND lease_until>clock_timestamp() AND NOT cancelled FROM job WHERE id=$1 FOR UPDATE`, job.ID, job.Attempt).Scan(&active)
+		// The writer lock serializes financial writes. Holding the job row here
+		// would prevent the separate heartbeat from renewing during a long commit.
+		err := tx.QueryRow(ctx, `SELECT coalesce(state='running' AND attempt=$2 AND lease_until>clock_timestamp() AND NOT cancelled,false)
+ FROM job WHERE id=$1`, job.ID, job.Attempt).Scan(&active)
 		if err != nil {
 			return err
 		}
@@ -374,7 +377,8 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 				return err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE job SET state='succeeded',progress=100,lease_until=NULL,error='',result=$3 WHERE id=$1 AND attempt=$2 AND lease_until>clock_timestamp()`,
+		tag, err := tx.Exec(ctx, `UPDATE job SET state='succeeded',progress=100,lease_until=NULL,error='',result=$3
+ WHERE id=$1 AND attempt=$2 AND state='running' AND NOT cancelled AND lease_until>clock_timestamp()`,
 			job.ID, job.Attempt, summary)
 		if err != nil {
 			return err
