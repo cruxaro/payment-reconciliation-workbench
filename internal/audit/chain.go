@@ -2,6 +2,7 @@
 package audit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -38,20 +39,32 @@ type Checkpoint struct {
 	Hash     string
 }
 
-func Verify(events []Event, checkpoint Checkpoint) error {
-	previous := make([]byte, sha256.Size)
-	if int64(len(events)) != checkpoint.Sequence {
-		return errors.New("checkpoint sequence differs from chain length")
+// Chain verifies one immutable event at a time against a fixed checkpoint.
+type Chain struct {
+	sequence int64
+	previous [sha256.Size]byte
+}
+
+func (c *Chain) Add(e Event) error {
+	if e.Sequence != c.sequence+1 || !bytes.Equal(e.Previous, c.previous[:]) || !json.Valid(e.Payload) || !bytes.Equal(e.Hash, Hash(e)) {
+		return fmt.Errorf("audit verification failed at sequence %d", c.sequence+1)
 	}
-	for index, event := range events {
-		if event.Sequence != int64(index+1) || hex.EncodeToString(event.Previous) != hex.EncodeToString(previous) ||
-			!json.Valid(event.Payload) || hex.EncodeToString(event.Hash) != hex.EncodeToString(Hash(event)) {
-			return fmt.Errorf("audit verification failed at sequence %d", event.Sequence)
-		}
-		previous = event.Hash
-	}
-	if hex.EncodeToString(previous) != checkpoint.Hash {
-		return errors.New("checkpoint hash does not match audit chain")
+	c.sequence++
+	copy(c.previous[:], e.Hash)
+	return nil
+}
+func (c *Chain) Finish(head Checkpoint) error {
+	if head.Sequence != c.sequence || head.Hash != hex.EncodeToString(c.previous[:]) {
+		return errors.New("checkpoint does not match audit chain")
 	}
 	return nil
+}
+func Verify(events []Event, checkpoint Checkpoint) error {
+	var chain Chain
+	for _, e := range events {
+		if err := chain.Add(e); err != nil {
+			return err
+		}
+	}
+	return chain.Finish(checkpoint)
 }

@@ -371,7 +371,10 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 			key := fmt.Sprintf("run:%d:%d:%s", rel.ID, finding.EvidenceID, finding.Kind)
 			_, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,kind,severity,detail)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(scope_key) DO UPDATE SET detail=excluded.detail,severity=excluded.severity,
-    updated_at=clock_timestamp(),status=CASE WHEN exception.status='resolved' THEN 'open' ELSE exception.status END`,
+    updated_at=clock_timestamp(),status=CASE WHEN exception.status='resolved' AND exception.detail=excluded.detail AND EXISTS(
+      SELECT 1 FROM journal j JOIN proposal p ON p.id=j.proposal_id WHERE p.exception_id=exception.id
+      AND j.reversal_of IS NULL AND NOT EXISTS(SELECT 1 FROM journal rev WHERE rev.reversal_of=j.id))
+      THEN 'resolved' WHEN exception.status='resolved' THEN 'open' ELSE exception.status END`,
 				key, rel.ID, finding.EvidenceID, finding.Kind, finding.Severity, finding.Trace)
 			if err != nil {
 				return err

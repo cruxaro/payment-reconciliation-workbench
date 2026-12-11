@@ -23,17 +23,22 @@ func collectClose(ctx context.Context, q Queryer, id int64, input RunInput) (jso
 	err := q.QueryRow(ctx, `WITH r AS (SELECT * FROM relationship WHERE id=$1),
   e AS (SELECT e.* FROM evidence e,r WHERE e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency AND e.effective>=$2 AND e.effective<$3
     AND (r.kind<>'ledger_activity' OR e.category NOT IN ('payout_failed','payout_reversed'))),
-  g AS (SELECT m.id,m.relationship_id,m.job_id,m.audit_seq,m.trace FROM match_group m WHERE relationship_id=$1 AND EXISTS(SELECT 1 FROM allocation a JOIN e ON e.id=a.evidence_id WHERE a.match_id=m.id)),
+  g AS (SELECT m.id,m.relationship_id,m.job_id,m.audit_seq,m.trace FROM match_group m JOIN relationship owner ON owner.id=m.relationship_id JOIN r ON owner.kind=r.kind WHERE EXISTS(SELECT 1 FROM allocation a JOIN e ON e.id=a.evidence_id WHERE a.match_id=m.id)),
   e2 AS (SELECT * FROM evidence f WHERE id IN(SELECT id FROM e) OR id IN(SELECT a.evidence_id FROM allocation a WHERE a.match_id IN(SELECT id FROM g))
     OR (EXISTS (SELECT 1 FROM r WHERE r.kind<>'ledger_activity') AND f.payout<>'' AND f.category IN ('payout_failed','payout_reversed') AND NOT f.quarantined AND EXISTS (
       SELECT 1 FROM e WHERE e.account_id=f.account_id AND e.currency=f.currency AND e.payout=f.payout))),
-  x AS (SELECT * FROM exception WHERE evidence_id IN (SELECT id FROM e) AND (relationship_id=$1 OR relationship_id IS NULL)),
+  sources AS (SELECT import_id FROM e2 UNION SELECT i.import_id FROM import_repeat i JOIN e2 ON e2.id=i.evidence_id
+   UNION SELECT h.import_id FROM historical_import_scope h JOIN import_batch old ON old.id=h.import_id,r WHERE old.account_id IN(r.left_id,r.right_id)),
+  x AS (SELECT * FROM exception WHERE (evidence_id IN (SELECT id FROM e) AND (relationship_id=$1 OR relationship_id IS NULL))
+    OR (evidence_id IS NULL AND relationship_id IS NULL AND import_id IN(SELECT import_id FROM sources))),
   p AS (SELECT p.* FROM proposal p WHERE p.relationship_id=$1 OR p.exception_id IN (SELECT id FROM x)),
   document AS MATERIALIZED (
  SELECT jsonb_build_object('period',$4::bigint,'relationship',$1::bigint,'cutoff',$5::bigint,'from',$2::timestamptz,'to',$3::timestamptz,
   'imports',(SELECT coalesce(jsonb_agg(jsonb_strip_nulls(to_jsonb(v)) ORDER BY v.id),'[]') FROM (
-    SELECT id,account_id,format,digest,audit_seq,result#>'{Report,BalanceChecks}' balance_checks
-    FROM import_batch WHERE id IN(SELECT import_id FROM e2)) v),
+    SELECT id,account_id,format,digest,audit_seq,result#>'{Report,BalanceChecks}' balance_checks,result#>'{Report,NormalizationVersion}' normalization_version,result#>'{Report,ProfileSHA256}' profile_sha256
+    FROM import_batch WHERE id IN(SELECT import_id FROM sources)) v),
+  'report_controls',(SELECT coalesce(jsonb_agg(c ORDER BY c.id),'[]') FROM stripe_report_control c WHERE c.import_id IN(SELECT import_id FROM sources)),
+  'repeat_membership',(SELECT coalesce(jsonb_agg(i ORDER BY i.import_id,i.evidence_id),'[]') FROM import_repeat i WHERE i.evidence_id IN(SELECT id FROM e2)),
   'rules',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM rule v WHERE relationship_id=$1),
   'runs',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,rule_id,date_from,date_to,cutoff,state,result FROM job WHERE relationship_id=$1 AND date_from<=$2 AND date_to>=$3) v),
   'matches',(SELECT coalesce(jsonb_agg(g ORDER BY g.id),'[]') FROM g),

@@ -133,6 +133,10 @@ type FeeSchedule struct {
 	AuditSeq      int64
 }
 
+type HistoricalImportScope struct {
+	ImportID int64
+}
+
 type Idempotency struct {
 	Actor       int64
 	Route       string
@@ -161,6 +165,11 @@ type ImportPreview struct {
 	Report    []byte
 	Rows      []byte
 	ExpiresAt pgtype.Timestamptz
+}
+
+type ImportRepeat struct {
+	ImportID   int64
+	EvidenceID int64
 }
 
 type Job struct {
@@ -273,4 +282,14 @@ type StageAllocationGuard struct {
 	Kind       string
 	EvidenceID int64
 	Revision   int64
+}
+
+type StripeReportControl struct {
+	ID            int64
+	ImportID      int64
+	SummaryDigest string
+	DateFrom      pgtype.Date
+	DateTo        pgtype.Date
+	AuditSeq      int64
+	Result        []byte
 }

@@ -279,3 +279,28 @@ func readEvents(ctx context.Context, q Queryer, cutoff int64, bundleBudget int) 
 	}
 	return result, rows.Err()
 }
+
+// Capture the head first, then stream precisely that immutable prefix.
+func verifyStoredChain(ctx context.Context, q Queryer, head audit.Checkpoint) error {
+	rows, err := q.Query(ctx, `SELECT seq,occurred_at,coalesce(actor,0),action,payload,previous,hash FROM audit_event WHERE seq<=$1 ORDER BY seq`, head.Sequence)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var chain audit.Chain
+	for rows.Next() {
+		var e audit.Event
+		var at time.Time
+		if err = rows.Scan(&e.Sequence, &at, &e.Actor, &e.Action, &e.Payload, &e.Previous, &e.Hash); err != nil {
+			return err
+		}
+		e.UnixMicro = at.UnixMicro()
+		if err = chain.Add(e); err != nil {
+			return err
+		}
+	}
+	if rows.Err() != nil {
+		return rows.Err()
+	}
+	return chain.Finish(head)
+}

@@ -112,7 +112,8 @@ var views = map[string]string{
 	"rules":            `SELECT * FROM rule`,
 	"fee-schedules":    `SELECT * FROM fee_schedule`,
 	"mapping-profiles": `SELECT * FROM mapping_profile`,
-	"imports":          `SELECT i.id,i.account_id,a.label account,i.format,i.digest,i.created_at,i.result FROM import_batch i JOIN account a ON a.id=i.account_id`,
+	"imports": `SELECT i.id,i.account_id,a.label account,i.format,i.digest,i.created_at,i.result,
+  (SELECT coalesce(jsonb_agg(jsonb_build_object('Status',c.result->>'Status','From',c.date_from,'To',c.date_to,'SummarySHA256',c.summary_digest) ORDER BY c.id),'[]') FROM stripe_report_control c WHERE c.import_id=i.id) report_controls FROM import_batch i JOIN account a ON a.id=i.account_id`,
 	"events": `SELECT e.id,e.account_id,a.label account,e.currency,e.category,e.reference,e.related,e.payout,e.source_id,e.effective,e.ingested,
    e.net::text units,e.quarantined,e.import_id,e.row_number,e.audit_seq,e.body FROM evidence e JOIN account a ON a.id=e.account_id`,
 	"settlements": `SELECT e.id,e.account_id,a.label account,e.payout,e.currency,e.reference,e.effective,e.net::text units,e.quarantined,
@@ -179,6 +180,8 @@ func (s *Store) Detail(ctx context.Context, resource string, id int64) (json.Raw
 		extra = `jsonb_build_object('legs',(SELECT coalesce(jsonb_agg(x),'[]') FROM (
    SELECT l.evidence_id,l.side,l.units::text,e.source_id,e.reference,e.category,e.effective,a.label account
    FROM allocation l JOIN evidence e ON e.id=l.evidence_id JOIN account a ON a.id=e.account_id WHERE l.match_id=v.id ORDER BY l.side,l.evidence_id) x))`
+	case "imports":
+		extra = `jsonb_build_object('report_controls',(SELECT coalesce(jsonb_agg(c.result ORDER BY c.id),'[]') FROM stripe_report_control c WHERE c.import_id=v.id))`
 	case "exceptions":
 		extra = `jsonb_build_object('notes',(SELECT coalesce(jsonb_agg(x),'[]') FROM (
    SELECT n.note,u.username actor,a.occurred_at FROM exception_note n JOIN audit_event a ON a.seq=n.audit_seq

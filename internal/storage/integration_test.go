@@ -470,7 +470,7 @@ func TestPostgresCloseRequiresReviewOfUnallocatedEvidence(t *testing.T) {
 			t.Fatalf("blockers %v, error %v, unreviewed want %d", state.Blockers, err, want)
 		}
 	}
-	review := func(key string, evidenceID int64, currency, amount string) int64 {
+	review := func(key string, evidenceID int64, currency, amount string, allowed bool) int64 {
 		t.Helper()
 		var entry int64
 		if err := s.Write(ctx, func(tx pgx.Tx) error {
@@ -489,17 +489,21 @@ func TestPostgresCloseRequiresReviewOfUnallocatedEvidence(t *testing.T) {
 			}
 			return tx.QueryRow(ctx, `SELECT id FROM journal WHERE proposal_id=$1`, proposal).Scan(&entry)
 		}); err != nil {
-			t.Fatal(err)
+			if allowed || !(errors.Is(err, domain.ErrConflict) || errors.Is(err, domain.ErrInvalid)) {
+				t.Fatal(err)
+			}
+		} else if !allowed {
+			t.Fatal("out-of-scope journal posted")
 		}
 		return entry
 	}
 	check(2)
-	review("wrong currency", left, "EUR", "0.50")
-	review("wrong amount", right, "USD", "0.49")
+	review("wrong currency", left, "EUR", "0.50", false)
+	review("wrong amount", right, "USD", "0.49", false)
 	check(2)
-	leftEntry := review("left review", left, "USD", "0.50")
+	leftEntry := review("left review", left, "USD", "0.50", true)
 	check(1)
-	rightEntry := review("right review", right, "USD", "0.50")
+	rightEntry := review("right review", right, "USD", "0.50", true)
 	check(0)
 	if err := s.Write(ctx, func(tx pgx.Tx) error {
 		if _, err := PreparePeriod(ctx, tx, 1, period); err != nil {
