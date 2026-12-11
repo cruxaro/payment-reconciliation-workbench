@@ -62,3 +62,7 @@ Match the Adyen report merchant account to the configured source identifier. Set
 For camt.053, configure the bank's IBAN or its `Othr/Id` identifier. Import XML in the camt.053.001.08 namespace. The adapter reads booked entries and records the account servicer reference if supplied. This implementation uses entry-level amounts and a bounded XML depth. A file may contain up to 250 statements for the configured account and needs at least one entry.
 
 A full statement with one opening booked balance (`OPBD`) and one closing booked balance (`CLBD`) can be checked in its statement currency. The difference is reported closing minus opening minus signed booked movement. Partial pages, incomplete balance pairs and incompatible records are reported for review. Statements without either control show a missing check. A verified check establishes arithmetic agreement within the file. Cross-statement continuity and external coverage require separate evidence. [CGI bank reporting best practices](https://www.swift.com/swift-resource/252088/download)
+
+## Optional payout summary
+
+Use the summary.2 CSV with reporting_category, currency, count, gross, fee and net for the same interval and account. The itemized report and optional summary are separate multipart files. See the [worked report comparison](report-controls.md) for scope, bounds and outcomes.

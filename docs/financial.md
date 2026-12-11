@@ -32,9 +32,22 @@ A recognized payout failure or reversal is linked by processor account, currency
 
 ## Known limitations
 
-- Opening and closing booked balances are checked for supported full camt.053 statements. CSV controls and cross-statement continuity remain unavailable. Settlement cutoffs and holiday retrieval are outside the calendar model. Close verification does not certify external report coverage.
+- Opening and closing booked balances are checked for supported full camt.053 statements. Bank CSV statement controls and cross-statement continuity remain unavailable. Stripe paired export controls are documented in [report controls](report-controls.md). Settlement cutoffs and holiday retrieval are outside the calendar model. Close verification does not certify external report coverage.
 - Fee schedules cover the normalized categories and amount bases described above. Tiered schedules and dedicated payment lifecycle progression remain unavailable. FX reconciliation is outside the supported automatic scope.
 - Exception history includes investigation notes and immutable run findings. There is no complete projection-rebuild tool, supersession workflow for source corrections, or approval threshold configuration.
 - Replay compares baseline and alternative decisions at a shared cutoff. It counts all changed evidence and includes the first 2,000 differences in the JSON report. A complete historical workspace projection and cross-period restatement remain outside the replay interface.
 - The audit verifier checks bundle integrity relationships and match conservation. It does not independently certify a provider export or author identity.
 - Large imports use a bounded in-memory sanitized preview and a single confirmation transaction. A run accepts up to 200,000 evidence records in the expanded scope. The million-row measurements exercise only the in-memory parsers and solver. Large end-to-end performance targets remain unverified.
+
+
+## Journal admission and reviewed periods
+
+Within an incoming source journal and currency, remove equal posting identities and detect conflicts before summing newly admissible postings. If the new postings fail to balance, quarantine them together. An already accepted posting cannot fund a second posting. Old evidence is immutable. Review existing balances imported with earlier versions before relying on them.
+
+A proposed journal must identify a concrete exception and match its underlying currency and exposure. The checker revalidates the current finding before recording a decision. A fee variance and unmatched principal are separate exposures. Manual matches require valid legs and sufficient remaining capacity. Protected closed-period evidence cannot be changed through another relationship sharing that allocation stage. Compensating entries remain immutable.
+
+A re-export can link to previously imported postings. A statement control failure on that new file can block the original period, even when it introduced no new postings. Earlier versions did not store complete membership for historical duplicates. When membership cannot be established, an open import-wide finding from such a file is treated conservatively for that account. The upgrade does not recalculate old closed snapshots. New close bundles include related repeated imports, shared-stage contributing matches and attached report controls known at that close.
+
+New parsed reports retain a normalization version and a SHA-256 digest of the supplied parser profile. This distinguishes the source file hash from the settings used to interpret it. Version 2 includes explicit handling for local Stripe creation timestamps. Old rows are not relabeled. Keep the original mapping settings in your controlled import procedures if you need to reproduce them.
+
+Before upgrading an existing database, run the [historical journal preflight](legacy-journals.md). Migration 009 preserves historical snapshots and blocks new closes that include an affected posting.

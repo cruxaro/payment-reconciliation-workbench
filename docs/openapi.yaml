@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Payment Reconciliation Workbench
-  version: 0.1.0-dev
+  version: 0.2.0
   description: >
     Same-origin local API. Amounts in minor units are JSON strings.
     Settings writes require administrators. Financial makers require an
@@ -81,6 +81,8 @@ paths:
         - {name: account, in: query, required: true, schema: {type: integer, minimum: 1}}
         - {name: format, in: query, required: true, schema: {$ref: '#/components/schemas/Format'}}
         - {name: options, in: query, schema: {type: string}, description: Serialized JSON profile with Format, Columns, DateLayout, and TimeZone}
+        - {name: control_from, in: query, schema: {type: string, format: date}, description: Inclusive UTC start date required with an optional Stripe summary}
+        - {name: control_to, in: query, schema: {type: string, format: date}, description: Exclusive UTC end date required with an optional Stripe summary}
       requestBody:
         required: true
         content:
@@ -90,8 +92,9 @@ paths:
               required: [file]
               properties:
                 file: {type: string, format: binary}
+                summary: {type: string, format: binary, description: Optional Stripe reconciliation summary CSV supplied after the itemized file}
       responses:
-        '200': {description: Preview token, duplicate batch ID if found, sanitized sample, and row diagnostics}
+        '200': {description: Preview token, duplicate batch ID if found, sanitized sample, diagnostics and optional StripeControl with status, scope, digests and per-category totals}
         '400': {$ref: '#/components/responses/Error'}
         '413': {$ref: '#/components/responses/Error'}
   /imports/preview/{token}:

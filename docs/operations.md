@@ -34,3 +34,15 @@ If the last administrator needs a new password, run `reconcile recover-admin --u
 ## Worker behavior
 
 A run claims a 20-second lease and increments its attempt token. A worker renews the lease periodically while it is active. Computation and financial writes are separate. The financial transaction checks the attempt and lease before writing while leaving the job row available to the heartbeat. Its final status update checks the lease, attempt, running state, and cancellation atomically. Losing ownership rolls back the financial writes and the audit append. A worker that died before commit can be recovered after lease expiry. A worker that died after commit leaves an already succeeded job. A concurrent change to scope evidence or allocations rejects the job and requires a fresh run.
+
+## Upgrade from v0.1.0
+
+Take and verify a private backup. Stop the application and workers before migration. Restore the backup into a separate database first. Run the new binary's migrate command under the schema owner, then doctor using the runtime connection. Check existing audit and close evidence against externally retained checkpoints. Test the new source-file and approval boundaries in this separate database. A previously pending proposal outside the supported scope can require rejection and resubmission. Start the upgraded application and worker only after the real migration completes.
+
+Forward migrations retain evidence, prior decisions and historical close snapshots. Migration 007 preserves user-creation idempotency responses but clears their obsolete password-bearing request fingerprints. Older backups or WAL may still contain those values. Restrict access and rotate affected credentials if those copies were exposed. New user creation relies on a unique username. A repeated request for the same username cannot create a second account. New session issuance rechecks the verified credential and active role inside the transaction.
+
+Applications with pre-upgrade journals should review affected source batches. The new post-deduplication balance checks govern new confirmations and do not rewrite historical postings. Expired previews are not authoritative. Each new preview can reclaim up to 32 expired previews; there is no background purge while the application is idle. Audit verification streams a fixed chain prefix. Two concurrent expensive investigations are available per server process, shared among replay, bundle download and audit verification.
+
+Rollback requires a separate restore of the pre-upgrade backup with its matching binary. Reverting the executable against a migrated database can bypass new application checks. Do not discard post-cutover work. Quiesce, inventory newer imports and decisions, and reconcile pending work before switching.
+
+Before upgrading an existing database, run the [historical journal preflight](legacy-journals.md). Migration 009 preserves historical snapshots and blocks new closes that include an affected posting.

@@ -72,6 +72,27 @@ jobs:
           "$(go env GOPATH)/bin/sqlc" generate
           git diff --exit-code internal/storage/dbgen
       - run: make build
+      - name: Verify native Linux distribution
+        run: |
+          out="$RUNNER_TEMP/workbench-native"
+          python3 scripts/package-native.py --target linux/amd64 --output-dir "$out"
+          cd "$out"
+          sha256sum -c ./*.sha256
+          tar -xzf ./*.tar.gz
+          cd reconcile-v*-linux-amd64
+          test "$(./reconcile version)" = "0.2.0"
+          export DATABASE_URL="$WORKBENCH_TEST_DATABASE" RECONCILE_ASSETS="$PWD/web"
+          ./reconcile migrate
+          ./reconcile doctor
+          ./reconcile serve > "$RUNNER_TEMP/native-http.log" 2>&1 & service_pid=$!
+          trap 'kill "$service_pid" 2>/dev/null || true' EXIT
+          curl --fail --retry 12 --retry-connrefused --retry-delay 1 http://127.0.0.1:8074/readyz
+          curl --fail --silent http://127.0.0.1:8074/ | grep -q '<div id="root">'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: workbench-native-linux-amd64
+          path: ${{ runner.temp }}/workbench-native/*.tar.gz*
+          if-no-files-found: error
 
   browser:
     runs-on: ubuntu-24.04
