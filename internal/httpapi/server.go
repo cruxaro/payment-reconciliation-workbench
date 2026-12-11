@@ -102,6 +102,7 @@ func New(store *storage.Store, cfg Config, log *slog.Logger) http.Handler {
 	m.HandleFunc("DELETE /api/v1/imports/preview/{token}", s.protected(s.cancelPreview))
 	m.HandleFunc("POST /api/v1/replay", s.protected(s.replay))
 	m.HandleFunc("GET /api/v1/overview", s.protected(s.overview))
+	m.HandleFunc("GET /api/v1/periods/{id}/verify", s.protected(s.checkPeriod))
 	m.HandleFunc("GET /api/v1/operations", s.protected(s.operations))
 	m.HandleFunc("GET /api/v1/audit/verify", s.protected(s.verify))
 	m.HandleFunc("GET /api/v1/journal/export", s.protected(s.journal))
@@ -781,4 +782,18 @@ func (s *Server) operations(w http.ResponseWriter, r *http.Request, u auth.User)
 		return
 	}
 	send(w, 200, metrics)
+}
+
+func (s *Server) checkPeriod(w http.ResponseWriter, r *http.Request, u auth.User) {
+	id, err := positive(r.PathValue("id"))
+	if err != nil {
+		s.report(w, err)
+		return
+	}
+	result, _, err := storage.CheckPeriod(r.Context(), s.store.DB, id)
+	if err != nil {
+		s.report(w, err)
+		return
+	}
+	send(w, 200, result)
 }
