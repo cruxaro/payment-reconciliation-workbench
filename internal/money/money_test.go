@@ -63,6 +63,10 @@ func TestFeeRounding(t *testing.T) {
 	if got, err := fee.Expected(math.MinInt64); got != high || err != nil {
 		t.Fatal(got, err)
 	}
+	fee.Credit = true
+	if got, err := fee.Expected(math.MinInt64); got != -high || err != nil {
+		t.Fatal(got, err)
+	}
 	fee.Max = nil
 	if _, err := fee.Expected(math.MinInt64); !errors.Is(err, ErrOverflow) {
 		t.Fatal(err)

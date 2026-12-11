@@ -116,6 +116,7 @@ type Fee struct {
 	Min         *int64 `json:",string"`
 	Max         *int64 `json:",string"`
 	Rounding    string
+	Credit      bool `json:",omitempty"`
 }
 
 func (f Fee) Validate() error {
@@ -151,6 +152,9 @@ func (f Fee) Expected(units int64) (int64, error) {
 	}
 	if f.Max != nil && amount.Cmp(big.NewInt(*f.Max)) > 0 {
 		amount.SetInt64(*f.Max)
+	}
+	if f.Credit {
+		amount.Neg(amount)
 	}
 	if !amount.IsInt64() {
 		return 0, ErrOverflow

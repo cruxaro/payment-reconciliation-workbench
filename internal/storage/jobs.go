@@ -110,7 +110,12 @@ func (s *Store) Simulate(ctx context.Context, input RunInput) (reconciliation.Re
 		return reconciliation.Result{}, err
 	}
 	result := reconciliation.Run(ctx, rel, rule, items, input.From, input.To)
-	return result, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
+	fees, err := s.feeFindings(ctx, items, input, rel, rule.ID)
+	result.Findings = append(result.Findings, fees...)
+	return result, err
 }
 
 func (s *Store) Compare(ctx context.Context, input RunInput) (map[string]any, error) {
@@ -301,7 +306,7 @@ func (s *Store) execute(parent context.Context, job Job) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: run computation expired", domain.ErrInvalid)
 	}
-	fees, err := s.feeFindings(ctx, items, job, rel)
+	fees, err := s.feeFindings(ctx, items, job.RunInput, rel, rule.ID)
 	if err != nil {
 		return err
 	}
@@ -392,27 +397,37 @@ func commitMatch(ctx context.Context, tx pgx.Tx, rel, job, seq int64, match doma
 	return id, err
 }
 
-func (s *Store) feeFindings(ctx context.Context, items []reconciliation.Item, job Job, rel domain.Relationship) ([]domain.Finding, error) {
+func feeCategory(category string) bool {
+	switch category {
+	case "charge_captured", "refund_issued", "refund_reversed", "dispute_fee":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Store) feeFindings(ctx context.Context, items []reconciliation.Item, input RunInput, rel domain.Relationship, ruleID int64) ([]domain.Finding, error) {
 	if rel.Kind != domain.LedgerActivity {
 		return nil, nil
 	}
-	rows, err := s.DB.Query(ctx, `SELECT category,effective_from,terms FROM fee_schedule WHERE account_id=$1 AND currency=$2 AND audit_seq<=$3 ORDER BY effective_from DESC`, rel.RightID, rel.Currency, job.Cutoff)
+	rows, err := s.DB.Query(ctx, `SELECT id,category,effective_from,terms FROM fee_schedule WHERE account_id=$1 AND currency=$2 AND audit_seq<=$3 ORDER BY effective_from DESC`, rel.RightID, rel.Currency, input.Cutoff)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	type schedule struct {
-		category  string
+		id        int64
 		effective time.Time
 		terms     money.Fee
 	}
-	var schedules []schedule
+	schedules := map[string][]schedule{}
 	for rows.Next() {
 		var next schedule
-		if err := rows.Scan(&next.category, &next.effective, &next.terms); err != nil {
+		var category string
+		if err := rows.Scan(&next.id, &category, &next.effective, &next.terms); err != nil {
 			return nil, err
 		}
-		schedules = append(schedules, next)
+		schedules[category] = append(schedules[category], next)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -420,16 +435,33 @@ func (s *Store) feeFindings(ctx context.Context, items []reconciliation.Item, jo
 	var findings []domain.Finding
 	for _, item := range items {
 		v := item.Evidence
-		if v.AccountID != rel.RightID || v.Category != "charge_captured" || v.Effective.Before(job.From) || !v.Effective.Before(job.To) || v.Quarantined {
+		if v.AccountID != rel.RightID || !feeCategory(v.Category) || v.SourceCategory == "partial_capture_reversal" ||
+			v.Effective.Before(input.From) || !v.Effective.Before(input.To) || v.Quarantined {
 			continue
 		}
-		kind := "missing_fee_schedule"
-		trace := domain.Trace{RuleID: job.RuleID, Pass: "contract_fee", LeftAmount: fmt.Sprint(v.Fee), Outcome: "unresolved", Provenance: "processor_fee", EvidenceIDs: []int64{v.ID}}
-		for _, schedule := range schedules {
-			if schedule.category != v.Category || schedule.effective.After(v.Effective) {
+		kind := ""
+		if v.Category == "charge_captured" {
+			kind = "missing_fee_schedule"
+		}
+		trace := domain.Trace{RuleID: ruleID, Pass: "contract_fee", LeftAmount: fmt.Sprint(v.Fee), Outcome: "unresolved", Provenance: "processor_fee", EvidenceIDs: []int64{v.ID}}
+		for _, schedule := range schedules[v.Category] {
+			if schedule.effective.After(v.Effective) {
 				continue
 			}
-			expected, err := schedule.terms.Expected(v.Gross)
+			trace.FeeScheduleID = schedule.id
+			basis, observed := v.Gross, v.Fee
+			if v.Category == "dispute_fee" {
+				basis = 0
+				// A standalone fee debits the processor balance when the contract charges it.
+				fee, amountErr := money.Sub(0, v.Net)
+				if amountErr != nil {
+					kind = "fee_calculation_out_of_range"
+					break
+				}
+				observed = fee
+			}
+			trace.LeftAmount = fmt.Sprint(observed)
+			expected, err := schedule.terms.Expected(basis)
 			if err != nil {
 				kind = "fee_calculation_out_of_range"
 				break
@@ -437,7 +469,7 @@ func (s *Store) feeFindings(ctx context.Context, items []reconciliation.Item, jo
 			trace.RightAmount = fmt.Sprint(expected)
 			trace.Predicates = []string{schedule.terms.Rounding, "effective account contract"}
 			kind = "fee_variance"
-			if expected == v.Fee {
+			if expected == observed {
 				kind = ""
 			}
 			break

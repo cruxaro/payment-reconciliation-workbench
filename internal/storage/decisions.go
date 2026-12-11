@@ -263,7 +263,8 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 	var exceptions, importIssues, evidence int
 	var run bool
 	err = q.QueryRow(ctx, `WITH scope AS (
-	  SELECT e.id,e.audit_seq,e.import_id,e.account_id,e.currency,e.payout FROM evidence e JOIN relationship r ON r.id=$1 AND e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency
+  SELECT e.id,e.audit_seq,e.import_id,e.account_id,e.currency,e.payout,e.category,e.effective
+   FROM evidence e JOIN relationship r ON r.id=$1 AND e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency
    WHERE e.effective>=$2 AND e.effective<$3
  ) SELECT (SELECT count(*) FROM scope),
   (SELECT count(*) FROM exception x JOIN scope s ON s.id=x.evidence_id WHERE x.relationship_id=$1 AND x.status<>'resolved'),
@@ -275,6 +276,9 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
       (SELECT coalesce(max(f.audit_seq),0) FROM scope s JOIN evidence f
        ON f.account_id=s.account_id AND f.currency=s.currency AND f.payout=s.payout
        WHERE s.payout<>'' AND f.payout<>'' AND f.category IN ('payout_failed','payout_reversed') AND NOT f.quarantined),
+      (SELECT coalesce(max(f.audit_seq),0) FROM fee_schedule f JOIN relationship r ON r.id=$1 AND r.kind='ledger_activity'
+       WHERE f.account_id=r.right_id AND f.currency=r.currency AND EXISTS (SELECT 1 FROM scope s
+        WHERE s.account_id=f.account_id AND s.category=f.category AND s.effective>=f.effective_from)),
       (SELECT coalesce(max(v.audit_seq),0) FROM match_reversal v
        JOIN allocation a ON a.match_id=v.match_id JOIN scope s ON s.id=a.evidence_id WHERE a.relationship_id=$1)
     ))`,

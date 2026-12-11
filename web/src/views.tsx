@@ -315,7 +315,7 @@ const configGroups = [
   { key: 'accounts', title: 'Source accounts', columns: [{ key: 'label', title: 'Account name' }, asLabel('kind', 'Source type'), { key: 'entity', title: 'Legal entity' }] },
   { key: 'relationships', title: 'Relationships', columns: [{ key: 'label', title: 'Relationship' }, asLabel('kind', 'Stage'), { key: 'currency', title: 'Currency' }, { key: 'left_account', title: 'Left account' }, { key: 'right_account', title: 'Right account' }] },
   { key: 'rules', title: 'Rule versions', columns: [idColumn, { key: 'relationship_id', title: 'Relationship' }, { key: 'window_days', title: 'Window (days)' }, { key: 'max_pool', title: 'Pool maximum' }, { key: 'max_subset', title: 'Subset maximum' }, { key: 'budget', title: 'Operations' }] },
-  { key: 'fee-schedules', title: 'Fee schedules', columns: [idColumn, { key: 'account_id', title: 'Account' }, { key: 'currency', title: 'Currency' }, dateColumn('effective_from', 'Effective from')] },
+  { key: 'fee-schedules', title: 'Fee schedules', columns: [idColumn, { key: 'account_id', title: 'Account' }, asLabel('category', 'Event type'), { key: 'currency', title: 'Currency' }, dateColumn('effective_from', 'Effective from')] },
   { key: 'mapping-profiles', title: 'Import mappings', columns: [{ key: 'label', title: 'Profile' }, { key: 'account_id', title: 'Account' }, { key: 'options', title: 'Format', render: (row: Row) => text(nested(row.options).Format) }] },
 ];
 
@@ -344,6 +344,7 @@ function Configuration({ type, save }: { type: string; save: (input: object) => 
   const relationships = useList('relationships');
   const [kind, setKind] = useState('');
   const [entity, setEntity] = useState('');
+  const [feeCategory, setFeeCategory] = useState('charge_captured');
   const selected = accounts.data?.Items.filter(row => String(row.entity_id) === entity);
   const sideA = selected?.filter(row => row.kind === (kind === 'ledger_activity' ? 'ledger' : 'processor'));
   const sideB = selected?.filter(row => row.kind === (kind === 'ledger_activity' ? 'processor' : 'bank'));
@@ -353,8 +354,8 @@ function Configuration({ type, save }: { type: string; save: (input: object) => 
       Currency: get(data, 'Currency'), LeftID: number(data, 'LeftID'), RightID: kind === 'activity_payout' ? number(data, 'LeftID') : number(data, 'RightID'),
       AccountID: number(data, 'AccountID'), RelationshipID: number(data, 'RelationshipID') };
     if (type === 'rules') await save({ ...base, Rule: ruleFrom(data) });
-    else if (type === 'fee-schedules') await save({ ...base, Category: 'charge_captured', Effective: utc(data, 'Effective'), Fee: {
-      Numerator: get(data, 'Numerator'), Denominator: get(data, 'Denominator'), Fixed: get(data, 'Fixed'), Min: get(data, 'Min') || null, Max: get(data, 'Max') || null, Rounding: get(data, 'Rounding'),
+    else if (type === 'fee-schedules') await save({ ...base, Category: feeCategory, Effective: utc(data, 'Effective'), Fee: {
+      Numerator: get(data, 'Numerator'), Denominator: get(data, 'Denominator'), Fixed: get(data, 'Fixed'), Min: get(data, 'Min') || null, Max: get(data, 'Max') || null, Rounding: get(data, 'Rounding'), Credit: get(data, 'FeeDirection') === 'credit',
     } });
     else if (type === 'mapping-profiles') await save({ ...base, Profile: { Format: 'bank_csv', Columns: JSON.parse(get(data, 'Columns') || '{}'), DateLayout: get(data, 'DateLayout'), TimeZone: get(data, 'TimeZone') } });
     else await save(base);
@@ -374,8 +375,11 @@ function Configuration({ type, save }: { type: string; save: (input: object) => 
     {type === 'rules' && <><Field title="Relationship" name="RelationshipID" options={options(relationships.data?.Items)} /><RuleFields /></>}
     {type === 'fee-schedules' && <><Field title="Processor account" name="AccountID" options={options(accounts.data?.Items.filter(row => row.kind === 'processor'))} />
       <div className="form-grid"><Field title="Currency" name="Currency" options={currencyOptions} value="USD" /><Field title="Effective from (UTC)" name="Effective" type="date" /></div>
-      <div className="form-grid"><Field title="Rate numerator" name="Numerator" type="number" min={0} value="29" /><Field title="Rate denominator" name="Denominator" type="number" min={1} value="1000" />
-      <Field title="Fixed fee in minor units" name="Fixed" type="number" min={0} value="30" /><Field title="Rounding" name="Rounding" options={['half_up', 'half_even', 'down'].map(value => ({ value, label: label(value) }))} value="half_up" />
+      <div className="form-grid"><label className="field"><span>Fee event</span><select value={feeCategory} onChange={event => setFeeCategory(event.target.value)}>
+        {['charge_captured', 'refund_issued', 'refund_reversed', 'dispute_fee'].map(value => <option value={value} key={value}>{label(value)}</option>)}
+      </select></label><Field title="Fee direction" name="FeeDirection" options={[{ value: 'debit', label: 'Charge' }, { value: 'credit', label: 'Credit' }]} value="debit" /></div>
+      <div className="form-grid" key={feeCategory}><Field title="Rate numerator" name="Numerator" type="number" min={0} max={feeCategory === 'dispute_fee' ? 0 : undefined} value={feeCategory === 'charge_captured' ? '29' : '0'} /><Field title="Rate denominator" name="Denominator" type="number" min={1} value="1000" />
+      <Field title="Fixed fee in minor units" name="Fixed" type="number" min={0} value={feeCategory === 'charge_captured' ? '30' : '0'} /><Field title="Rounding" name="Rounding" options={['half_up', 'half_even', 'down'].map(value => ({ value, label: label(value) }))} value="half_up" />
       <Field title="Minimum in minor units" name="Min" type="number" min={0} required={false} /><Field title="Maximum in minor units" name="Max" type="number" min={0} required={false} /></div></>}
     {type === 'mapping-profiles' && <><Field title="Bank account" name="AccountID" options={options(accounts.data?.Items.filter(row => row.kind === 'bank'))} />
       <Field title="Bank column mapping (JSON)" name="Columns" type="textarea" placeholder={'{"posting_date":"Date","amount":"Net"}'} />

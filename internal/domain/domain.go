@@ -98,6 +98,7 @@ type Trace struct {
 	Ambiguous          bool
 	EvidenceIDs        []int64
 	ControlIDs         []int64 `json:",omitempty"`
+	FeeScheduleID      int64   `json:",omitempty"`
 }
 
 type Match struct {

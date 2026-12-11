@@ -65,13 +65,14 @@ func Configure(ctx context.Context, tx pgx.Tx, actor int64, kind string, in Conf
 		err = tx.QueryRow(ctx, `INSERT INTO rule(relationship_id,window_days,max_pool,max_subset,budget) VALUES($1,$2,$3,$4,$5) RETURNING id`,
 			in.RelationshipID, rule.WindowDays, rule.MaxPool, rule.MaxSubset, rule.Budget).Scan(&id)
 	case "fee-schedules":
-		if in.Fee == nil || in.Fee.Validate() != nil || in.Effective.IsZero() || in.Category != "charge_captured" {
+		if in.Fee == nil || in.Fee.Validate() != nil || in.Effective.IsZero() || !feeCategory(in.Category) ||
+			(in.Category == "dispute_fee" && in.Fee.Numerator != 0) {
 			return 0, domain.ErrInvalid
 		}
 		if _, ok := money.Exponent(in.Currency); !ok {
 			return 0, domain.ErrInvalid
 		}
-		seq, err := Append(ctx, tx, actor, "configuration.fee_schedule_created", map[string]any{"account": in.AccountID, "currency": in.Currency, "terms": in.Fee, "effective": in.Effective})
+		seq, err := Append(ctx, tx, actor, "configuration.fee_schedule_created", map[string]any{"account": in.AccountID, "currency": in.Currency, "category": in.Category, "terms": in.Fee, "effective": in.Effective})
 		if err != nil {
 			return 0, err
 		}

@@ -4,6 +4,8 @@
 
 The domain stores signed minor units in `int64` and exposes these amounts as JSON strings. Decimal parsing checks precision and range before accepting input. Addition and subtraction check overflow. Aggregate calculations in the solver and database use wider exact integers. Fee schedules use a rational rate, fixed minor units, optional bounds, and explicit half-even, half-up, or down rounding. Check fees against the merchant's configured contract.
 
+Ledger-to-activity runs and their replays check fees against the effective processor-account and currency policy visible at the audit cutoff. Captures require a schedule. Refunds and failed-refund reversals use configured event-specific schedules. Separate dispute fee movements support a flat fee or credit compared against the signed balance movement. An omitted optional schedule leaves that event unchecked. A fee posted as a debit is positive in a fee comparison, and a fee credit is negative. Variance findings record the policy version and both signed amounts. The older Stripe partial-capture reversal category is excluded from refund fee schedules. [Stripe reporting categories](https://docs.stripe.com/reports/reporting-categories)
+
 Imports retain a digest, source scope, identifiers, original financial category, source dates, row position, fingerprint and sanitized canonical amounts. File deduplication applies within a source account. Record identity applies within a source namespace and source account. A conflicting record is quarantined with its own evidence row and diagnostic, and the original remains readable. Corrections require further investigation.
 
 ## Reconciliation decisions
@@ -29,7 +31,7 @@ A recognized payout failure or reversal is linked by processor account, currency
 ## Known limitations
 
 - Opening and closing booked balances are checked for supported full camt.053 statements. CSV controls, cross-statement continuity, and a business-day calendar remain unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.
-- Fee comparisons cover captured payments. Refund and dispute fee contracts and dedicated lifecycle state progression are incomplete. FX reconciliation is outside the supported automatic scope.
+- Fee schedules cover the normalized categories and amount bases described above. Tiered schedules and dedicated payment lifecycle progression remain unavailable. FX reconciliation is outside the supported automatic scope.
 - Exception history includes investigation notes and immutable run findings. There is no complete projection-rebuild tool, supersession workflow for source corrections, or approval threshold configuration.
 - Replay compares baseline and alternative findings at a shared cutoff. It does not yet produce a fully materialized historical workspace, a per-item comparison report, or a complete restatement and carry-forward workflow.
 - The audit verifier checks bundle integrity relationships and match conservation. It does not independently certify a provider export or author identity.

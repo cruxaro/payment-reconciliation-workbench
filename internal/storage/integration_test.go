@@ -18,6 +18,7 @@ import (
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/audit"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/ingestion"
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/money"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/reconciliation"
 )
 
@@ -299,6 +300,57 @@ func TestPostgresStatementBalanceMismatchNeedsReview(t *testing.T) {
 	err := s.DB.QueryRow(ctx, `SELECT detail FROM exception WHERE kind='statement_balance_mismatch' AND status='open'`).Scan(&detail)
 	if err != nil || detail != check {
 		t.Fatal(detail, err)
+	}
+}
+
+func TestPostgresRefundAndDisputeFeeVersions(t *testing.T) {
+	s := openTest(t)
+	_, _, _ = createFixture(t, s)
+	ctx := t.Context()
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	add := func(category string, effective time.Time, fixed int64, credit bool) int64 {
+		t.Helper()
+		var id int64
+		if err := s.Write(ctx, func(tx pgx.Tx) error {
+			var err error
+			id, err = Configure(ctx, tx, 1, "fee-schedules", Configuration{AccountID: 1, Currency: "USD", Category: category,
+				Effective: effective, Fee: &money.Fee{Denominator: 1, Fixed: fixed, Rounding: "half_even", Credit: credit}})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	add("refund_issued", start, 75, true)
+	disputeSchedule := add("dispute_fee", start, 1500, false)
+	first, err := Head(ctx, s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refundSchedule := add("refund_issued", start.AddDate(0, 0, 1), 50, true)
+	latest, err := Head(ctx, s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := start.AddDate(0, 0, 2)
+	items := []reconciliation.Item{
+		{Evidence: domain.Evidence{ID: 1, AccountID: 1, Category: "refund_issued", SourceCategory: "refund", Gross: -2500, Fee: -75, Effective: at}},
+		{Evidence: domain.Evidence{ID: 2, AccountID: 1, Category: "dispute_fee", Net: -1750, Effective: at}},
+		{Evidence: domain.Evidence{ID: 3, AccountID: 1, Category: "refund_issued", SourceCategory: "partial_capture_reversal", Gross: -500, Fee: 0, Effective: at}},
+	}
+	relation := domain.Relationship{Kind: domain.LedgerActivity, RightID: 1, Currency: "USD"}
+	input := RunInput{From: start, To: start.AddDate(0, 1, 0), Cutoff: first.Sequence}
+	prior, err := s.feeFindings(ctx, items, input, relation, 1)
+	if err != nil || len(prior) != 1 || prior[0].EvidenceID != 2 || prior[0].Kind != "fee_variance" ||
+		prior[0].Trace.LeftAmount != "1750" || prior[0].Trace.RightAmount != "1500" || prior[0].Trace.FeeScheduleID != disputeSchedule {
+		t.Fatal(prior, err)
+	}
+	input.Cutoff = latest.Sequence
+	current, err := s.feeFindings(ctx, items, input, relation, 1)
+	if err != nil || len(current) != 2 || current[0].EvidenceID != 1 || current[0].Trace.LeftAmount != "-75" ||
+		current[0].Trace.RightAmount != "-50" || current[0].Trace.FeeScheduleID != refundSchedule {
+		t.Fatal(current, err)
 	}
 }
 
