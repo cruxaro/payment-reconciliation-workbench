@@ -6,6 +6,7 @@ import { api, type Session, type User, post, get } from './api';
 import { Busy, ErrorLine, Field, isOperator } from './ui';
 import { ImportView } from './import-view';
 import { ConfigView, DataView, Operations, Overview, ReplayView } from './views';
+import { version } from '../package.json';
 import './style.css';
 
 const navigation = [
@@ -149,7 +150,7 @@ function App() {
             <item.icon size={16} strokeWidth={1.65} /><span>{item.title}</span>
           </a>)}
       </div>)}</nav>
-      <div className="sidebar-foot"><span className="online" /> Local workspace <span className="version">v0.1 dev</span></div>
+      <div className="sidebar-foot"><span className="online" /> Local workspace <span className="version">v{version}</span></div>
     </aside>
     <div className="app-body">
       <header className="topbar">

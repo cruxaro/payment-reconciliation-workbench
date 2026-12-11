@@ -109,6 +109,8 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await page.getByRole('button', { name: 'Create workspace' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Close overview' })).toBeVisible();
   await expect(page.getByText('No account partitions configured')).toBeVisible();
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  await expect(page.locator('.sidebar-foot .version')).toHaveText(`v${version}`);
 
   await nav(page, 'Access management');
   await page.getByRole('button', { name: 'Add user' }).click();
