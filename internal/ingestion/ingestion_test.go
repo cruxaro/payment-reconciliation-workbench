@@ -64,6 +64,43 @@ func TestCAMTAccountAndXMLLimits(t *testing.T) {
 	}
 }
 
+func TestCAMTBookedBalanceControl(t *testing.T) {
+	const balanceTemplate = `<Bal><Tp><CdOrPrtry><Cd>%s</Cd></CdOrPrtry></Tp><Amt Ccy="EUR">%s</Amt><CdtDbtInd>%s</CdtDbtInd><Dt><Dt>%s</Dt></Dt></Bal>`
+	const entries = `<Ntry><Amt Ccy="EUR">110.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+ <BookgDt><Dt>2026-01-04</Dt></BookgDt><AcctSvcrRef>bank1</AcctSvcrRef></Ntry>
+ <Ntry><Amt Ccy="EUR">42.52</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+ <BookgDt><Dt>2026-01-05</Dt></BookgDt><AcctSvcrRef>bank2</AcctSvcrRef></Ntry>`
+	opening := fmt.Sprintf(balanceTemplate, "OPBD", "50.00", "DBIT", "2026-01-03")
+	closing := fmt.Sprintf(balanceTemplate, "CLBD", "17.48", "CRDT", "2026-01-05")
+	const partial = `<StmtPgntn><PgNb>1</PgNb><LastPgInd>false</LastPgInd></StmtPgntn>`
+	for _, tc := range []struct {
+		name, body, status, difference string
+	}{
+		{"valid negative opening and mixed directions", opening + closing + entries, "verified", "0"},
+		{"one cent shortage", opening + strings.Replace(closing, "17.48", "17.47", 1) + entries, "mismatch", "-1"},
+		{"partial page", partial + opening + closing + entries, "unverified", ""},
+		{"single control", opening + entries, "unverified", ""},
+		{"no controls", entries, "missing", ""},
+		{"duplicate entry identifier", opening + closing + strings.ReplaceAll(entries, "bank2", "bank1"), "unverified", ""},
+		{"mixed currencies", opening + closing + strings.Replace(entries, "EUR", "USD", 1), "unverified", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `<Document xmlns="` + camtNamespace + `"><BkToCstmrStmt><Stmt><Acct><Id><Othr><Id>acct1</Id></Othr></Id></Acct>` + tc.body + `</Stmt></BkToCstmrStmt></Document>`
+			result, err := Parse(strings.NewReader(source), Profile{Format: "camt053", AccountRef: "acct1"}, 10, func(domain.Evidence) error { return nil })
+			if err != nil || result.Accepted != 2 || len(result.BalanceChecks) != 1 {
+				t.Fatal(result, err)
+			}
+			check := result.BalanceChecks[0]
+			if check.Statement != 1 || check.Status != tc.status || check.Difference != tc.difference {
+				t.Fatal(check)
+			}
+			if tc.difference != "" && (check.Opening != "-5000" || check.Movement != "6748" || check.Currency != "EUR") {
+				t.Fatal(check)
+			}
+		})
+	}
+}
+
 func FuzzBank(f *testing.F) {
 	f.Add([]byte("posting_date,currency,amount\n2026-01-05,JPY,50\n"))
 	f.Add([]byte("posting_date,currency,amount\n2026-01-05,USD,\""))

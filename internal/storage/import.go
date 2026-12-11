@@ -158,6 +158,15 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 			return result, err
 		}
 	}
+	for _, check := range result.Report.BalanceChecks {
+		if check.Status != "mismatch" && check.Status != "unverified" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,import_id,kind,severity,detail) VALUES($1,$2,$3,'warning',$4)`,
+			fmt.Sprintf("import:%d:balance:%d", result.ID, check.Statement), result.ID, "statement_balance_"+check.Status, check); err != nil {
+			return result, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,import_id,kind,severity,detail)
   SELECT 'late:'||p.id||':'||e.id,p.relationship_id,e.id,$1,'late_arriving_evidence','warning',jsonb_build_object('period_id',p.id)
   FROM evidence e JOIN relationship r ON e.account_id IN(r.left_id,r.right_id) AND r.currency=e.currency

@@ -22,8 +22,14 @@ const reports = {
     'j_oc_refund,offset_oc_refund,returns,2026-01-05,,25.00,USD,debit\n' +
     'j_oc_2,posting_oc_2,receivables,2026-01-16,ch_oc_2,200.00,USD,debit\n' +
     'j_oc_2,offset_oc_2,sales,2026-01-16,,200.00,USD,credit\n',
-  bank: 'transaction_id,reference,posting_date,value_date,amount,currency\n' +
-    'deposit_oc_1,settle_oc_1,2026-01-07,2026-01-06,71.80,USD\n',
+  bank: `<Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.08"><BkToCstmrStmt><Stmt>
+    <Id>bank_fixture_statement</Id><Acct><Id><Othr><Id>northline-bank-fixture</Id></Othr></Id></Acct>
+    <Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="USD">100.00</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-01-06</Dt></Dt></Bal>
+    <Bal><Tp><CdOrPrtry><Cd>CLBD</Cd></CdOrPrtry></Tp><Amt Ccy="USD">171.80</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-01-07</Dt></Dt></Bal>
+    <Ntry><Amt Ccy="USD">71.80</Amt><CdtDbtInd>CRDT</CdtDbtInd><Sts><Cd>BOOK</Cd></Sts>
+      <BookgDt><Dt>2026-01-07</Dt></BookgDt><ValDt><Dt>2026-01-06</Dt></ValDt><AcctSvcrRef>deposit_oc_1</AcctSvcrRef>
+      <NtryDtls><TxDtls><Refs><EndToEndId>settle_oc_1</EndToEndId></Refs></TxDtls></NtryDtls>
+    </Ntry></Stmt></BkToCstmrStmt></Document>`,
 };
 
 const admin = credentials('finance.admin');
@@ -59,7 +65,7 @@ async function relationship(page: Page, name: string, kind: string, left: string
 async function upload(page: Page, format: string, account: string, name: string, data: string) {
   await page.getByLabel('Report format').selectOption(format);
   await page.getByLabel('Source account', { exact: true }).selectOption({ label: account });
-  await page.getByLabel('Source report').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(data) });
+  await page.getByLabel('Source report').setInputFiles({ name, mimeType: format === 'camt053' ? 'application/xml' : 'text/csv', buffer: Buffer.from(data) });
   await page.getByRole('button', { name: 'Preview import' }).click();
   await expect(page.getByRole('heading', { name: 'Import preview' })).toBeVisible();
   await page.getByRole('button', { name: 'Confirm import' }).click();
@@ -121,7 +127,7 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await page.getByRole('button', { name: 'Source accounts', exact: true }).click();
   await newAccount(page, 'USD clearing ledger', 'ledger', 'receivables');
   await newAccount(page, 'Northline Stripe', 'processor');
-  await newAccount(page, 'Operations bank', 'bank');
+  await newAccount(page, 'Operations bank', 'bank', 'northline-bank-fixture');
   await page.getByRole('button', { name: 'Relationships', exact: true }).click();
   await relationship(page, 'USD ledger to Stripe', 'ledger_activity', 'USD clearing ledger', 'Northline Stripe');
   await relationship(page, 'USD activity to payout', 'activity_payout', 'Northline Stripe');
@@ -136,7 +142,9 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await nav(page, 'Import workbench');
   await upload(page, 'stripe_itemized', 'Northline Stripe', 'stripe.csv', reports.activity);
   await upload(page, 'payout_control', 'Northline Stripe', 'payout.csv', reports.payouts);
-  await upload(page, 'bank_csv', 'Operations bank', 'bank.csv', reports.bank);
+  await upload(page, 'camt053', 'Operations bank', 'bank.xml', reports.bank);
+  await expect(page.getByRole('table', { name: 'Statement balance checks' })).toContainText('Verified');
+  await expect(page.getByRole('table', { name: 'Statement balance checks' })).toContainText('171.80 USD');
   await upload(page, 'ledger_csv', 'USD clearing ledger', 'ledger.csv', reports.ledger);
   await page.getByLabel('Source report').setInputFiles({ name: 'ledger-again.csv', mimeType: 'text/csv', buffer: Buffer.from(reports.ledger) });
   await page.getByRole('button', { name: 'Preview import' }).click();

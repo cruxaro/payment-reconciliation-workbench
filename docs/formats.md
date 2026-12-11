@@ -41,7 +41,7 @@ transaction_id,reference,posting_date,value_date,amount,currency
 bank_a,bank_trace_a,2026-01-06,2026-01-06,96.80,USD
 ```
 
-Omit the transaction ID when the source has none. File hashing still prevents a repeated upload of the exact same file. With overlapping re-exports and no reliable stable row identifiers, ordinal provenance preserves individual rows and the operator must investigate possible repeated evidence. Free-text descriptions are excluded from retained evidence. Statement opening and closing balance checks are currently unavailable.
+Omit the transaction ID when the source has none. File hashing still prevents a repeated upload of the exact same file. With overlapping re-exports and no reliable stable row identifiers, ordinal provenance preserves individual rows and the operator must investigate possible repeated evidence. Free-text descriptions are excluded from retained evidence. To check opening and closing balances, use a supported camt.053 statement.
 
 ## Internal ledger
 
@@ -57,4 +57,6 @@ Every source journal and currency in the file must balance. Set a ledger source 
 
 Match the Adyen report merchant account to the configured source identifier. Set the report's named time zone and include `Merchant Account`, `Creation Date`, `Type`, `Net Currency`, `Net Debit (NC)`, `Net Credit (NC)`, `Batch Number`, and `Modification Reference`. Payment-level rows also require gross debit or gross credit in the settlement currency. A `MerchantPayout` row uses its embedded `TX…XT` payout reference to relate bank evidence and requires a debit.
 
-For camt.053, configure the bank's IBAN or its `Othr/Id` identifier. Import XML in the camt.053.001.08 namespace. The adapter reads booked entries and records the account servicer reference if supplied. This implementation uses entry-level amounts and a bounded XML depth. Provider-specific entries, aggregate balance controls, and arbitrary camt revisions require separate verification.
+For camt.053, configure the bank's IBAN or its `Othr/Id` identifier. Import XML in the camt.053.001.08 namespace. The adapter reads booked entries and records the account servicer reference if supplied. This implementation uses entry-level amounts and a bounded XML depth. A file may contain up to 250 statements for the configured account and needs at least one entry.
+
+A full statement with one opening booked balance (`OPBD`) and one closing booked balance (`CLBD`) can be checked in its statement currency. The difference is reported closing minus opening minus signed booked movement. Partial pages, incomplete balance pairs and incompatible records are reported for review. Statements without either control show a missing check. A verified check establishes arithmetic agreement within the file. Cross-statement continuity and external coverage require separate evidence. [CGI bank reporting best practices](https://www.swift.com/swift-resource/252088/download)

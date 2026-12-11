@@ -28,7 +28,7 @@ A recognized payout failure or reversal is linked by processor account, currency
 
 ## Known limitations
 
-- Bank statement opening and closing balances and a business-day calendar are unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.
+- Opening and closing booked balances are checked for supported full camt.053 statements. CSV controls, cross-statement continuity, and a business-day calendar remain unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.
 - Fee comparisons cover captured payments. Refund and dispute fee contracts and dedicated lifecycle state progression are incomplete. FX reconciliation is outside the supported automatic scope.
 - Exception history includes investigation notes and immutable run findings. There is no complete projection-rebuild tool, supersession workflow for source corrections, or approval threshold configuration.
 - Replay compares baseline and alternative findings at a shared cutoff. It does not yet produce a fully materialized historical workspace, a per-item comparison report, or a complete restatement and carry-forward workflow.

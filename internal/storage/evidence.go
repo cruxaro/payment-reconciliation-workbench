@@ -25,7 +25,9 @@ func collectClose(ctx context.Context, q Queryer, id int64, input RunInput) (jso
   x AS (SELECT * FROM exception WHERE evidence_id IN (SELECT id FROM e) AND (relationship_id=$1 OR relationship_id IS NULL)),
   p AS (SELECT p.* FROM proposal p WHERE p.relationship_id=$1 OR p.exception_id IN (SELECT id FROM x))
  SELECT jsonb_build_object('period',$4::bigint,'relationship',$1::bigint,'cutoff',$5::bigint,'from',$2::timestamptz,'to',$3::timestamptz,
-  'imports',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,account_id,format,digest,audit_seq FROM import_batch WHERE id IN(SELECT import_id FROM e2)) v),
+  'imports',(SELECT coalesce(jsonb_agg(jsonb_strip_nulls(to_jsonb(v)) ORDER BY v.id),'[]') FROM (
+    SELECT id,account_id,format,digest,audit_seq,result#>'{Report,BalanceChecks}' balance_checks
+    FROM import_batch WHERE id IN(SELECT import_id FROM e2)) v),
   'rules',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM rule v WHERE relationship_id=$1),
   'runs',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,rule_id,date_from,date_to,cutoff,state,result FROM job WHERE relationship_id=$1 AND date_from<=$2 AND date_to>=$3) v),
   'matches',(SELECT coalesce(jsonb_agg(g ORDER BY g.id),'[]') FROM g),

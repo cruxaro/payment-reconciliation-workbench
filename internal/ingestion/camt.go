@@ -54,25 +54,26 @@ func (d camtDate) value() string {
 }
 
 type camtEntry struct {
-	ID     string `xml:"AcctSvcrRef"`
-	Amount struct {
-		Currency string `xml:"Ccy,attr"`
-		Value    string `xml:",chardata"`
-	} `xml:"Amt"`
-	Side     string   `xml:"CdtDbtInd"`
-	Booking  camtDate `xml:"BookgDt"`
-	Value    camtDate `xml:"ValDt"`
-	Status   string   `xml:"Sts>Cd"`
-	EndToEnd string   `xml:"NtryDtls>TxDtls>Refs>EndToEndId"`
+	ID       string     `xml:"AcctSvcrRef"`
+	Amount   camtAmount `xml:"Amt"`
+	Side     string     `xml:"CdtDbtInd"`
+	Booking  camtDate   `xml:"BookgDt"`
+	Value    camtDate   `xml:"ValDt"`
+	Status   string     `xml:"Sts>Cd"`
+	EndToEnd string     `xml:"NtryDtls>TxDtls>Refs>EndToEndId"`
 }
 
-func parseXML(reader io.Reader, profile Profile, accept func(domain.Evidence, error) error) error {
+func parseXML(reader io.Reader, profile Profile, accept func(domain.Evidence, error) error, report func(StatementBalance)) error {
 	if profile.AccountRef == "" {
 		return errors.New("camt.053 requires a configured account identifier")
 	}
 	tokens := &xmlTokens{decoder: xml.NewDecoder(reader)}
 	decoder := xml.NewTokenDecoder(tokens)
 	root, account := false, ""
+	var page bool
+	var statement int
+	var control camtControl
+	const statementPath = "Document/BkToCstmrStmt/Stmt"
 	var path []string
 	for {
 		token, err := decoder.Token()
@@ -93,6 +94,37 @@ func parseXML(reader io.Reader, profile Profile, accept func(domain.Evidence, er
 			current := strings.Join(path, "/")
 			if current == "Document/BkToCstmrStmt" && v.Name.Local == "Stmt" {
 				account = ""
+				statement++
+				if statement > 250 {
+					return errors.New("camt.053 exceeds the 250 statement limit")
+				}
+				control = camtControl{partial: page, seen: make(map[string]bool)}
+			}
+			if (current == "Document/BkToCstmrStmt/GrpHdr" && v.Name.Local == "MsgPgntn") ||
+				(current == statementPath && v.Name.Local == "StmtPgntn") {
+				var pagination struct {
+					Number string `xml:"PgNb"`
+					Last   string `xml:"LastPgInd"`
+				}
+				if err := decoder.DecodeElement(&pagination, &v); err != nil {
+					return errors.New("invalid camt.053 pagination")
+				}
+				last := strings.TrimSpace(pagination.Last)
+				partial := strings.TrimSpace(pagination.Number) != "1" || (last != "true" && last != "1")
+				if current == statementPath {
+					control.partial = control.partial || partial
+				} else {
+					page = page || partial
+				}
+				continue
+			}
+			if current == statementPath && v.Name.Local == "Bal" {
+				var balance camtBalance
+				if err := decoder.DecodeElement(&balance, &v); err != nil {
+					return errors.New("invalid camt.053 balance")
+				}
+				control.add(balance)
+				continue
 			}
 			if current == "Document/BkToCstmrStmt/Stmt/Acct/Id" && (v.Name.Local == "IBAN" || v.Name.Local == "Othr") {
 				if v.Name.Local == "IBAN" {
@@ -110,7 +142,7 @@ func parseXML(reader io.Reader, profile Profile, accept func(domain.Evidence, er
 				}
 				continue
 			}
-			if current == "Document/BkToCstmrStmt/Stmt" && v.Name.Local == "Ntry" {
+			if current == statementPath && v.Name.Local == "Ntry" {
 				if strings.TrimSpace(account) != profile.AccountRef {
 					return errors.New("statement account does not match configured account")
 				}
@@ -118,13 +150,21 @@ func parseXML(reader io.Reader, profile Profile, accept func(domain.Evidence, er
 				if err := decoder.DecodeElement(&entry, &v); err != nil {
 					return errors.New("invalid camt.053 entry")
 				}
-				if err := accept(camtEvidence(entry)); err != nil {
+				item, err := camtEvidence(entry)
+				control.observe(item, err)
+				if err := accept(item, err); err != nil {
 					return err
 				}
 				continue
 			}
 			path = append(path, v.Name.Local)
 		case xml.EndElement:
+			if len(path) == 3 && path[0] == "Document" && path[1] == "BkToCstmrStmt" && path[2] == "Stmt" {
+				if strings.TrimSpace(account) != profile.AccountRef {
+					return errors.New("statement account does not match configured account")
+				}
+				report(control.finish(statement))
+			}
 			path = path[:len(path)-1]
 		}
 	}

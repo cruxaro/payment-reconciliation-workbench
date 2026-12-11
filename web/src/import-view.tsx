@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, FileText, UploadCloud, X } from 'lucide-react';
-import { api, type ConfirmedImport, type Preview, type User, options, post, useList, get, number, amount, text } from './api';
+import { api, type ConfirmedImport, type Preview, type Row, type User, options, post, useList, get, number, amount, text, label } from './api';
 import { Busy, Empty, ErrorLine, Field, isOperator, Table, type Column } from './ui';
 
 const formats = [
@@ -88,6 +88,15 @@ export function ImportView({ user }: { user: User }) {
     { key: 'Category', title: 'Category', render: row => text(row.Category).replaceAll('_', ' ') },
     { key: 'Net', title: 'Net', render: row => amount(row.Net, row.Currency), mono: true },
   ];
+  const balanceColumns: Column[] = [
+    { key: 'Statement', title: 'Statement' },
+    { key: 'Status', title: 'Status', render: row => label(row.Status) },
+    ...['Opening', 'Movement', 'Closing', 'Difference'].map(key => ({
+      key, title: key === 'Movement' ? 'Booked movement' : key, mono: true,
+      render: (row: Row) => amount(row[key], row.Currency),
+    })),
+    { key: 'Reason', title: 'Review detail', wide: true },
+  ];
   return <div className="stack">
     {isOperator(user) && <section className="panel">
       <div className="panel-heading"><div><h2>New import</h2><p>Select a source account and inspect the report before confirming.</p></div><span className="tag"><FileText size={14} /> CSV / XML</span></div>
@@ -126,6 +135,8 @@ export function ImportView({ user }: { user: User }) {
       <div className="panel-body form-actions"><button className="button primary" onClick={confirm} disabled={busy || preview.DuplicateID > 0 || (report.Accepted + report.Quarantined === 0)}>Confirm import</button></div>
     </section>}
     {result && <div className="notice success" role="status"><CheckCircle2 size={18} /><span>Batch #{result.ID} · {result.Accepted} accepted · {result.Quarantined} quarantined · {result.ExactDuplicates} exact duplicates · {result.Conflicts} conflicts</span></div>}
+    {Boolean(report?.BalanceChecks?.length) && <section className="panel"><div className="panel-heading"><h2>Statement balance checks</h2></div>
+      <Table data={report?.BalanceChecks?.map(check => ({ ...check, id: check.Statement })) ?? []} columns={balanceColumns} caption="Statement balance checks" /></section>}
     {report && report.Diagnostics.length > 0 && <section className="panel"><div className="panel-heading"><h2>Row diagnostics</h2></div>
       <Table data={report.Diagnostics.map((item, index) => ({ ...item, id: index + 1 }))} columns={[{ key: 'Row', title: 'Row' }, { key: 'Code', title: 'Code', mono: true }, { key: 'Message', title: 'Finding' }]} caption="Import row diagnostics" /></section>}
     <section className="panel"><div className="panel-heading"><div><h2>Import history</h2><p>Confirmed uploads and their file digests</p></div></div>

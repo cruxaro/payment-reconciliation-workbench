@@ -281,6 +281,27 @@ func TestPostgresPayoutFailureOutsideRunWindow(t *testing.T) {
 	}
 }
 
+func TestPostgresStatementBalanceMismatchNeedsReview(t *testing.T) {
+	s := openTest(t)
+	rel, _, _ := createFixture(t, s)
+	ctx := t.Context()
+	row := domain.Evidence{Category: "bank_credit", Currency: "USD", Format: "camt053", Row: 1, Net: 200, Gross: 200,
+		SourceID: "statement_credit", Effective: time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)}
+	check := ingestion.StatementBalance{Statement: 1, Status: "mismatch", Currency: "USD", Opening: "1000", Movement: "200", Closing: "1199", Difference: "-1"}
+	report := ingestion.Result{Digest: fmt.Sprintf("%064x", 10), Rows: 1, Accepted: 1, BalanceChecks: []ingestion.StatementBalance{check}}
+	if err := s.Stage(ctx, "statement", 1, rel.RightID, "camt053", report, []domain.Evidence{row}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(ctx, func(tx pgx.Tx) error { _, err := Confirm(ctx, tx, 1, "statement"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	var detail ingestion.StatementBalance
+	err := s.DB.QueryRow(ctx, `SELECT detail FROM exception WHERE kind='statement_balance_mismatch' AND status='open'`).Scan(&detail)
+	if err != nil || detail != check {
+		t.Fatal(detail, err)
+	}
+}
+
 func TestPostgresImportIdentityAndApproval(t *testing.T) {
 	s := openTest(t)
 	_, _, _ = createFixture(t, s)

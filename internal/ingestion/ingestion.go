@@ -32,13 +32,14 @@ type Diagnostic struct {
 	Message string
 }
 type Result struct {
-	Digest      string
-	Rows        int
-	Accepted    int
-	Quarantined int
-	Errors      int
-	Sample      []domain.Evidence
-	Diagnostics []Diagnostic
+	Digest        string
+	Rows          int
+	Accepted      int
+	Quarantined   int
+	Errors        int
+	Sample        []domain.Evidence
+	Diagnostics   []Diagnostic
+	BalanceChecks []StatementBalance `json:",omitempty"`
 }
 
 const MaxDiagnostics = 200
@@ -95,7 +96,9 @@ func Parse(reader io.Reader, profile Profile, maxRows int, emit func(domain.Evid
 		return emit(item)
 	}
 	if profile.Format == "camt053" {
-		if err := parseXML(source, profile, accept); err != nil {
+		if err := parseXML(source, profile, accept, func(check StatementBalance) {
+			result.BalanceChecks = append(result.BalanceChecks, check)
+		}); err != nil {
 			return result, err
 		}
 	} else {
