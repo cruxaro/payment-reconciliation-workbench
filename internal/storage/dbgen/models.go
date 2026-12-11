@@ -137,6 +137,14 @@ type HistoricalImportScope struct {
 	ImportID int64
 }
 
+type HistoricalLedgerImbalance struct {
+	AccountID      int64
+	Currency       string
+	Journal        string
+	NetUnits       pgtype.Numeric
+	LastEvidenceID int64
+}
+
 type Idempotency struct {
 	Actor       int64
 	Route       string

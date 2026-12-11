@@ -265,7 +265,7 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 		return check, input, nil
 	}
 	var exceptions, importIssues, evidence, unreviewed int
-	var run bool
+	var run, legacyImbalance bool
 	err = q.QueryRow(ctx, `WITH scope AS (
   SELECT e.id,e.audit_seq,e.import_id,e.account_id,e.currency,e.payout,e.category,e.effective,r.kind
    FROM evidence e JOIN relationship r ON r.id=$1 AND e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency
@@ -279,6 +279,10 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
         JOIN relationship owner_rel ON owner_rel.id=$1 AND old.account_id IN(owner_rel.left_id,owner_rel.right_id)
      )))),
   (SELECT count(*) FROM close_unallocated($1,$2,$3) WHERE review_entry_id IS NULL),
+  EXISTS(SELECT 1 FROM relationship r JOIN historical_ledger_imbalance h ON h.account_id=r.left_id AND h.currency=r.currency
+   JOIN evidence e ON e.account_id=h.account_id AND e.currency=h.currency AND e.body->>'Journal'=h.journal
+   WHERE r.id=$1 AND r.kind='ledger_activity' AND e.id<=h.last_evidence_id AND e.effective>=$2 AND e.effective<$3
+    AND e.source_namespace='ledger' AND e.category='ledger_posting' AND NOT e.quarantined),
   EXISTS(SELECT 1 FROM job WHERE relationship_id=$1 AND state='succeeded' AND date_from<=$2 AND date_to>=$3
     AND cutoff>=greatest(
       (SELECT coalesce(max(audit_seq),0) FROM scope),
@@ -291,7 +295,7 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
       (SELECT coalesce(max(v.audit_seq),0) FROM match_reversal v
        JOIN allocation a ON a.match_id=v.match_id JOIN scope s ON s.id=a.evidence_id WHERE EXISTS(SELECT 1 FROM relationship a_rel JOIN relationship owner ON owner.id=$1 AND owner.kind=a_rel.kind WHERE a_rel.id=a.relationship_id))
     ))`,
-		input.RelationshipID, input.From, input.To).Scan(&evidence, &exceptions, &importIssues, &unreviewed, &run)
+		input.RelationshipID, input.From, input.To).Scan(&evidence, &exceptions, &importIssues, &unreviewed, &legacyImbalance, &run)
 	if err != nil {
 		return check, input, err
 	}
@@ -306,6 +310,9 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 	}
 	if importIssues > 0 {
 		check.Blockers = append(check.Blockers, fmt.Sprintf("%d source exceptions remain open", importIssues))
+	}
+	if legacyImbalance {
+		check.Blockers = append(check.Blockers, "The period contains a historical ledger journal with a nonzero signed balance")
 	}
 	if unreviewed > 0 {
 		check.Blockers = append(check.Blockers, fmt.Sprintf("%d evidence records have unreviewed unallocated amounts", unreviewed))
