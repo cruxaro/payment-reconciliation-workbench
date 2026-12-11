@@ -40,11 +40,12 @@ type Config struct {
 }
 
 type Server struct {
-	store   *storage.Store
-	cfg     Config
-	log     *slog.Logger
-	limiter limit
-	uploads chan struct{}
+	store          *storage.Store
+	cfg            Config
+	log            *slog.Logger
+	limiter        limit
+	uploads        chan struct{}
+	investigations chan struct{}
 }
 
 type limit struct {
@@ -83,7 +84,7 @@ func (l *limit) take(key string) bool {
 }
 
 func New(store *storage.Store, cfg Config, log *slog.Logger) http.Handler {
-	s := &Server{store: store, cfg: cfg, log: log, limiter: limit{attempts: make(map[string]bucket)}, uploads: make(chan struct{}, 2)}
+	s := &Server{store: store, cfg: cfg, log: log, limiter: limit{attempts: make(map[string]bucket)}, uploads: make(chan struct{}, 2), investigations: make(chan struct{}, 2)}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { send(w, 200, map[string]string{"status": "ok"}) })
 	m.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
@@ -396,7 +397,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, u auth.User) {
 		s.report(w, domain.ErrInvalid)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload+(64<<10))
+	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload+ingestion.MaxStripeSummaryBytes+(64<<10))
 	reader, err := r.MultipartReader()
 	if err != nil {
 		failure(w, 400, "invalid_report", "Choose a CSV or XML report")
@@ -425,8 +426,24 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, u auth.User) {
 		return
 	}
 	part.Close()
-	if _, err := reader.NextPart(); !errors.Is(err, io.EOF) {
-		failure(w, 400, "invalid_report", "A single file is required")
+	control, err := reader.NextPart()
+	from, to := r.URL.Query().Get("control_from"), r.URL.Query().Get("control_to")
+	if err == nil {
+		if opts.Format != "stripe_itemized" || control.FormName() != "summary" || control.FileName() == "" {
+			failure(w, 400, "invalid_report", "Expected an optional Stripe summary after the itemized report")
+			return
+		}
+		result.StripeControl, err = ingestion.CompareStripeSummary(control, items, result, account, from, to)
+		if err != nil {
+			failure(w, 400, "invalid_report", "Invalid Stripe summary or reporting interval")
+			return
+		}
+		if _, err = reader.NextPart(); !errors.Is(err, io.EOF) {
+			failure(w, 400, "invalid_report", "Unexpected additional upload")
+			return
+		}
+	} else if !errors.Is(err, io.EOF) || from != "" || to != "" {
+		failure(w, 400, "invalid_report", "Reporting controls require a Stripe summary file")
 		return
 	}
 	var existing int64
@@ -575,6 +592,9 @@ func (s *Server) mutation(w http.ResponseWriter, r *http.Request, u auth.User) {
 	var userInput auth.Credentials
 	var hash string
 	if resource == "users" && action == "" {
+		// Never persist a fast hash of a request containing a password. The unique
+		// username prevents a retry from creating a second identity.
+		key = ""
 		if err = decode(body, &userInput); err == nil {
 			hash, err = auth.Encode(userInput.Password)
 		}
@@ -660,6 +680,13 @@ func (s *Server) mutation(w http.ResponseWriter, r *http.Request, u auth.User) {
 }
 
 func (s *Server) replay(w http.ResponseWriter, r *http.Request, u auth.User) {
+	select {
+	case s.investigations <- struct{}{}:
+		defer func() { <-s.investigations }()
+	default:
+		failure(w, 429, "busy", "Two investigations are already running")
+		return
+	}
 	input, err := request[storage.RunInput](w, r)
 	if err != nil {
 		s.report(w, err)
@@ -676,7 +703,16 @@ func (s *Server) replay(w http.ResponseWriter, r *http.Request, u auth.User) {
 }
 
 func (s *Server) verify(w http.ResponseWriter, r *http.Request, u auth.User) {
-	result, err := storage.AuditCheck(r.Context(), s.store)
+	select {
+	case s.investigations <- struct{}{}:
+		defer func() { <-s.investigations }()
+	default:
+		failure(w, 429, "busy", "Two investigations are already running")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	result, err := storage.AuditCheck(ctx, s.store)
 	if err != nil {
 		s.report(w, err)
 		return
@@ -685,6 +721,13 @@ func (s *Server) verify(w http.ResponseWriter, r *http.Request, u auth.User) {
 }
 
 func (s *Server) bundle(w http.ResponseWriter, r *http.Request, u auth.User) {
+	select {
+	case s.investigations <- struct{}{}:
+		defer func() { <-s.investigations }()
+	default:
+		failure(w, 429, "busy", "Two investigations are already running")
+		return
+	}
 	id, err := positive(r.PathValue("id"))
 	if err != nil {
 		s.report(w, err)

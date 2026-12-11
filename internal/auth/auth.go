@@ -155,13 +155,21 @@ func Login(ctx context.Context, s *storage.Store, input Credentials) (User, stri
 		if _, err := tx.Exec(ctx, `DELETE FROM login_session WHERE expires_at<=clock_timestamp()`); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO login_session VALUES($1,$2,$3,clock_timestamp()+interval '12 hours')`, hashToken(token), user.ID, user.CSRF); err != nil {
+		tag, err := tx.Exec(ctx, `INSERT INTO login_session SELECT $1,id,$3,clock_timestamp()+interval '12 hours' FROM app_user
+    WHERE id=$2 AND active AND password_hash=$4 AND role=$5`, hashToken(token), user.ID, user.CSRF, encoded, user.Role)
+		if err != nil {
 			return err
 		}
-		_, err := storage.Append(ctx, tx, user.ID, "access.signed_in", map[string]any{"user": user.ID})
+		if tag.RowsAffected() != 1 {
+			return domain.ErrForbidden
+		}
+		_, err = storage.Append(ctx, tx, user.ID, "access.signed_in", map[string]any{"user": user.ID})
 		return err
 	})
-	return user, token, err
+	if err != nil {
+		return User{}, "", err
+	}
+	return user, token, nil
 }
 
 func Current(ctx context.Context, s *storage.Store, token string) (User, error) {
