@@ -1,0 +1,381 @@
+openapi: 3.1.0
+info:
+  title: Payment Reconciliation Workbench
+  version: 0.1.0-dev
+  description: >
+    Same-origin local API. Amounts in minor units are JSON strings.
+    Settings writes require administrators. Financial makers require an
+    operator or administrator, and approval requires an independent approver.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+paths:
+  /session:
+    get:
+      security: []
+      summary: Read workspace setup and active session
+      responses:
+        '200':
+          description: Workspace configuration and optional user with CSRF token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  Name: {type: string}
+                  NeedsSetup: {type: boolean}
+                  RequiresSetupToken: {type: boolean}
+                  User:
+                    type: [object, 'null']
+                    properties:
+                      ID: {type: integer}
+                      Username: {type: string}
+                      Role: {$ref: '#/components/schemas/Role'}
+                      CSRF: {type: string}
+  /bootstrap:
+    post:
+      security: []
+      summary: Create the first local administrator and organization
+      parameters:
+        - {name: X-Bootstrap-Token, in: header, schema: {type: string}, description: Required when configured}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Credentials'
+                - type: object
+                  required: [Name]
+                  properties:
+                    Name: {type: string, maxLength: 80}
+      responses:
+        '201': {description: Workspace created}
+        '409': {$ref: '#/components/responses/Error'}
+  /login:
+    post:
+      security: []
+      summary: Establish a local authenticated session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Credentials'}
+      responses:
+        '200': {description: User details and CSRF token. The session is set in the HttpOnly cookie.}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /logout:
+    post:
+      summary: Invalidate the current session
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+      responses:
+        '200': {description: Session invalidated}
+  /imports/preview:
+    post:
+      summary: Stream and validate a source report into a temporary preview
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {name: account, in: query, required: true, schema: {type: integer, minimum: 1}}
+        - {name: format, in: query, required: true, schema: {$ref: '#/components/schemas/Format'}}
+        - {name: options, in: query, schema: {type: string}, description: Serialized JSON profile with Format, Columns, DateLayout, and TimeZone}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '200': {description: Preview token, duplicate batch ID if found, sanitized sample, and row diagnostics}
+        '400': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+  /imports/preview/{token}:
+    delete:
+      summary: Discard a preview owned by the current user
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {name: token, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {description: Preview discarded}
+  /imports:
+    get:
+      summary: List confirmed import batches
+      parameters:
+        - {$ref: '#/components/parameters/After'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Search'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+    post:
+      summary: Confirm a prepared import
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [Token]
+              properties:
+                Token: {type: string}
+      responses:
+        '200': {description: Confirmed batch ID, evidence and duplicate counts, and row diagnostics}
+        '409': {$ref: '#/components/responses/Error'}
+  /runs:
+    post:
+      summary: Start a reconciliation run with a committed cutoff and resolved rule version
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Range'}
+      responses:
+        '200': {$ref: '#/components/responses/Created'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      summary: List reconciliation jobs
+      parameters:
+        - {$ref: '#/components/parameters/After'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /periods:
+    post:
+      summary: Create a non-overlapping close period
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Range'}
+      responses:
+        '200': {$ref: '#/components/responses/Created'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      summary: List close periods and latest snapshot identifiers
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+  /periods/{id}/verify:
+    get:
+      summary: Check close readiness and return blockers
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200': {description: Current period state and blocker list}
+  /replay:
+    post:
+      summary: Run an isolated baseline replay and optional alternative
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Range'
+                - type: object
+                  properties:
+                    Cutoff: {type: integer, minimum: 0}
+                    Alternative:
+                      anyOf:
+                        - {$ref: '#/components/schemas/Rule'}
+                        - {type: 'null'}
+      responses:
+        '200': {description: Audit cutoff, baseline matches and findings, and optional alternative outcomes}
+  /overview:
+    get:
+      summary: Summarize accounts, active runs, exceptions, and matched partitions
+      responses:
+        '200': {description: Workspace counts and per-relationship signed net allocated amounts}
+  /operations:
+    get:
+      summary: Read database and job counters
+      responses:
+        '200': {description: Database response, current job lease and retry counts, and import totals}
+  /audit/verify:
+    get:
+      summary: Verify the audit hash chain against its committed head
+      responses:
+        '200': {description: Verified checkpoint sequence and hash}
+  /journal/export:
+    get:
+      summary: Export the internal adjustment journal as balanced debit and credit instructions
+      responses:
+        '200':
+          description: Journal CSV
+          content:
+            text/csv:
+              schema: {type: string}
+  /evidence-bundles/{id}:
+    get:
+      summary: Download an immutable close evidence bundle by snapshot ID
+      parameters:
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200':
+          description: Close evidence ZIP
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+  /{resource}:
+    parameters:
+      - name: resource
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Resource'}
+    get:
+      summary: List a supported resource using a descending ID cursor
+      parameters:
+        - {$ref: '#/components/parameters/After'}
+        - {$ref: '#/components/parameters/Limit'}
+        - {$ref: '#/components/parameters/Search'}
+        - {name: status, in: query, schema: {type: string}}
+        - {name: currency, in: query, schema: {type: string, pattern: '^[A-Z]{3}$'}}
+        - {name: account, in: query, schema: {type: integer, minimum: 1}}
+        - {name: relationship, in: query, schema: {type: integer, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/List'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+    post:
+      summary: Create a configuration record, user, or financial proposal
+      description: >
+        Supported configuration resources include entities (Label),
+        accounts (EntityID, Kind, Label, SourceRef), relationships (EntityID,
+        Kind, Currency, LeftID, RightID, Label), rules (RelationshipID, Rule),
+        fee-schedules (AccountID, Currency, Category, Effective, Fee), and
+        mapping-profiles (AccountID, Label, Profile).
+        Users accept Username, Password, and Role. The approvals collection
+        accepts Kind, Rationale, and the applicable ExceptionID, RelationshipID,
+        Currency, Debit, Credit, Amount, OriginalID, or Legs fields.
+      parameters:
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {$ref: '#/components/responses/Created'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /{resource}/{id}:
+    get:
+      summary: Read a resource and its related evidence or decisions
+      parameters:
+        - {name: resource, in: path, required: true, schema: {$ref: '#/components/schemas/Resource'}}
+        - {$ref: '#/components/parameters/ID'}
+      responses:
+        '200': {description: Resource fields and related evidence where supported}
+        '404': {$ref: '#/components/responses/Error'}
+  /{resource}/{id}/{action}:
+    post:
+      summary: Perform a decision or state transition
+      description: >
+        Supported actions are runs/cancel, periods/prepare, periods/close,
+        approvals/decide (Approve, Rationale), exceptions/investigate (Note,
+        optional OwnerID), and users/update (Role, Active). Use an empty JSON
+        object for actions without additional parameters.
+      parameters:
+        - {name: resource, in: path, required: true, schema: {$ref: '#/components/schemas/Resource'}}
+        - {$ref: '#/components/parameters/ID'}
+        - {name: action, in: path, required: true, schema: {enum: [cancel, prepare, close, decide, investigate, update]}}
+        - {$ref: '#/components/parameters/CSRF'}
+        - {$ref: '#/components/parameters/Idempotency'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object}
+      responses:
+        '200': {description: State transition outcome}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    session: {type: apiKey, in: cookie, name: workbench_session}
+  parameters:
+    CSRF: {name: X-CSRF-Token, in: header, required: true, schema: {type: string}}
+    ID: {name: id, in: path, required: true, schema: {type: integer, format: int64, minimum: 1}}
+    Idempotency: {name: Idempotency-Key, in: header, schema: {type: string, maxLength: 100}}
+    After: {name: after, in: query, schema: {type: integer, minimum: 1}}
+    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+    Search: {name: q, in: query, schema: {type: string, maxLength: 100}}
+  responses:
+    Error:
+      description: Structured request error
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, request_id]
+                properties:
+                  code: {type: string}
+                  message: {type: string}
+                  request_id: {type: string}
+    Created:
+      description: Created resource identifier
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ID]
+            properties:
+              ID: {type: integer}
+    List:
+      description: Resource list and pagination indicator
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [Items, More]
+            properties:
+              Items: {type: array, items: {type: object}}
+              More: {type: boolean}
+  schemas:
+    Resource:
+      enum: [entities, accounts, relationships, rules, fee-schedules, mapping-profiles, imports, events, settlements, runs, matches, exceptions, approvals, journal, periods, audit, users]
+    Credentials:
+      type: object
+      required: [Username, Password]
+      properties:
+        Username: {type: string, minLength: 3, maxLength: 48}
+        Password: {type: string, minLength: 14, maxLength: 256, format: password}
+    Role:
+      enum: [administrator, operator, approver, viewer]
+    Format:
+      enum: [stripe_itemized, stripe_balance, payout_control, bank_csv, ledger_csv, adyen_settlement, camt053]
+    Range:
+      type: object
+      required: [RelationshipID, From, To]
+      properties:
+        RelationshipID: {type: integer, minimum: 1}
+        RuleID: {type: integer, minimum: 0}
+        From: {type: string, format: date-time}
+        To: {type: string, format: date-time, description: Exclusive upper bound}
+    Rule:
+      type: object
+      required: [WindowDays, MaxPool, MaxSubset, Budget]
+      properties:
+        WindowDays: {type: integer, minimum: 0, maximum: 60}
+        MaxPool: {type: integer, minimum: 2, maximum: 60}
+        MaxSubset: {type: integer, minimum: 2, maximum: 8}
+        Budget: {type: integer, minimum: 10, maximum: 200000}

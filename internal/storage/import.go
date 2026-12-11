@@ -25,7 +25,7 @@ type ImportResult struct {
 
 func (s *Store) Stage(ctx context.Context, token string, user, account int64, format string, report ingestion.Result, items []domain.Evidence) error {
 	_, err := s.DB.Exec(ctx, `INSERT INTO import_preview(token,user_id,account_id,format,digest,report,rows,expires_at)
-  VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '30 minutes')`, token, user, account, format, report, items)
+  VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+interval '30 minutes')`, token, user, account, format, report.Digest, report, items)
 	return err
 }
 
@@ -40,6 +40,9 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 		return result, err
 	}
 	result.Report.Sample = nil
+	if len(items) == 0 {
+		return result, domain.ErrInvalid
+	}
 	err = tx.QueryRow(ctx, `SELECT id FROM import_batch WHERE account_id=$1 AND digest=$2`, account, digest).Scan(&result.ID)
 	if err == nil {
 		result.Duplicate = true
@@ -54,6 +57,29 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 	}
 	journalIssues(items, &result)
 	exact := make(map[string]string)
+	keys := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.SourceID != "" && !item.Quarantined {
+			keys = append(keys, item.SourceID)
+		}
+	}
+	known, err := tx.Query(ctx, `SELECT source_id,fingerprint FROM evidence WHERE account_id=$1 AND source_namespace=$2
+  AND source_id=ANY($3) AND NOT quarantined`, account, namespace, keys)
+	if err != nil {
+		return result, err
+	}
+	for known.Next() {
+		var key, value string
+		if err := known.Scan(&key, &value); err != nil {
+			known.Close()
+			return result, err
+		}
+		exact[key] = value
+	}
+	known.Close()
+	if err := known.Err(); err != nil {
+		return result, err
+	}
 	type record struct {
 		item               domain.Evidence
 		fingerprint, issue string
@@ -72,14 +98,7 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 			issue = "unbalanced_source_journal"
 		}
 		if item.SourceID != "" && !item.Quarantined {
-			existing, ok := exact[item.SourceID]
-			if !ok {
-				err := tx.QueryRow(ctx, `SELECT fingerprint FROM evidence WHERE account_id=$1 AND source_namespace=$2 AND source_id=$3 AND NOT quarantined`,
-					account, namespace, item.SourceID).Scan(&existing)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return result, err
-				}
-			}
+			existing := exact[item.SourceID]
 			if existing == fingerprint {
 				result.ExactDuplicates++
 				result.Report.Diagnostics = addDiagnostic(result.Report.Diagnostics, item.Row, "duplicate_source_record", "Same identity and canonical payload")

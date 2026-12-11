@@ -50,13 +50,14 @@ type Evidence struct {
 }
 
 type Relationship struct {
-	ID       int64
-	EntityID int64
-	LeftID   int64
-	RightID  int64
-	Kind     string
-	Currency string
-	Label    string
+	LedgerScope string
+	ID          int64
+	EntityID    int64
+	LeftID      int64
+	RightID     int64
+	Kind        string
+	Currency    string
+	Label       string
 }
 
 type Rule struct {

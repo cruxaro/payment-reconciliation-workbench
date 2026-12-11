@@ -1,0 +1,96 @@
+name: Verify
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  engineering:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+        env:
+          POSTGRES_DB: workbench
+          POSTGRES_USER: workbench
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5547:5432
+        options: >-
+          --health-cmd "pg_isready -U workbench -d workbench"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      WORKBENCH_TEST_DATABASE: postgres://workbench@127.0.0.1:5547/workbench?sslmode=disable
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web --no-audit --no-fund
+      - run: make checks
+      - run: make race
+      - name: Fuzz amount and bank parsing
+        run: |
+          go test ./internal/money -run '^$' -fuzz '^FuzzParse$' -fuzztime 8s
+          go test ./internal/ingestion -run '^$' -fuzz '^FuzzBank$' -fuzztime 8s
+      - name: Verify Go and npm dependencies
+        run: |
+          go mod verify
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          "$(go env GOPATH)/bin/govulncheck" ./cmd/... ./internal/... ./migrations/...
+          npm audit --prefix web --audit-level=high
+      - name: Scan Git history for secrets
+        run: |
+          curl --fail --silent --show-error --location https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/workbench-gitleaks.tar.gz
+          printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb /tmp/workbench-gitleaks.tar.gz | sha256sum -c
+          tar -xzf /tmp/workbench-gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks git --redact --log-opts='--all'
+      - name: Verify generated database queries
+        run: |
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+          "$(go env GOPATH)/bin/sqlc" generate
+          git diff --exit-code internal/storage/dbgen
+      - run: make build
+
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24.14.1'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build verifier and install Chromium
+        run: |
+          mkdir -p bin
+          go build -o bin/reconcile ./cmd/reconcile
+          npm ci --prefix web --no-audit --no-fund
+          cd web
+          npx playwright install --with-deps chromium
+      - name: Start clean Docker deployment and verify readiness
+        run: |
+          make configure
+          docker compose up --build --wait
+          curl --fail http://127.0.0.1:8074/readyz
+      - name: Verify browser workflows
+        run: make e2e
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: failure()
+        with:
+          name: browser-test-results
+          path: web/test-results

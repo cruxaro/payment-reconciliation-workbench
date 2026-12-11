@@ -37,7 +37,7 @@ func (e *engine) combinations(left, right []Item) {
 		for end < len(sorted) && day(sorted[end].Evidence.Effective)-day(sorted[end-1].Evidence.Effective) <= int64(e.rule.WindowDays) {
 			end++
 		}
-		e.solve(sorted[start:end])
+		e.solve(sorted[start:end], false)
 		start = end
 	}
 }
@@ -48,7 +48,7 @@ type subset struct {
 }
 type pair struct{ left, right []Item }
 
-func (e *engine) solve(component []sided) {
+func (e *engine) solve(component []sided, anchored bool) {
 	var left, right []Item
 	for _, item := range component {
 		if item.left {
@@ -133,6 +133,10 @@ func (e *engine) solve(component []sided) {
 		result := e.trace("bounded_subset", "unresolved", p.left, p.right)
 		result.Candidates, result.Operations, result.Predicates = trace.Candidates, trace.Operations, trace.Predicates
 		result.Provenance = "mathematically_inferred"
+		if anchored {
+			result.Provenance = "inferred_reference_allocation"
+			result.Predicates = append(result.Predicates, "shared exact source reference")
+		}
 		shared := false
 		for _, id := range result.EvidenceIDs {
 			if usage[id] > 1 {
@@ -172,4 +176,46 @@ func enumerate(items []Item, limit int, budget *int, visit func(subset) bool) bo
 		return true
 	}
 	return walk(0, new(big.Int))
+}
+
+// Reference components run ahead of amount-only search. A payout with a
+// first-party reference cannot absorb movements bearing a competing anchor.
+func (e *engine) referenceSplits(left, right []Item) {
+	byRef := make(map[string][]sided)
+	for side, items := range [][]Item{left, right} {
+		for _, item := range items {
+			if e.blocked[item.Evidence.ID] || item.Evidence.Reference == "" {
+				continue
+			}
+			byRef[item.Evidence.Reference] = append(byRef[item.Evidence.Reference], sided{item, side == 0})
+		}
+	}
+	references := make([]string, 0, len(byRef))
+	for reference := range byRef {
+		references = append(references, reference)
+	}
+	sort.Strings(references)
+	for _, reference := range references {
+		if e.ctx.Err() != nil {
+			return
+		}
+		component := byRef[reference]
+		var l, r int
+		for _, item := range component {
+			if item.left {
+				l++
+			} else {
+				r++
+			}
+		}
+		if l == 0 || r == 0 {
+			continue
+		}
+		e.solve(component, true)
+		for _, item := range component {
+			trace := e.trace("reference_split", "unresolved", []Item{item.Item}, nil)
+			trace.Candidates = len(component)
+			e.find("amount_or_timing_mismatch", item.Item, trace)
+		}
+	}
 }

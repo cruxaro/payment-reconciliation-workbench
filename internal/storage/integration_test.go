@@ -1,0 +1,341 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/audit"
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/ingestion"
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/reconciliation"
+)
+
+func openTest(t *testing.T) *Store {
+	t.Helper()
+	source := os.Getenv("WORKBENCH_TEST_DATABASE")
+	if source == "" {
+		t.Skip("WORKBENCH_TEST_DATABASE is required for PostgreSQL integration")
+	}
+	ctx := context.Background()
+	owner, err := Open(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("workbench_test_%d_%d", os.Getpid(), time.Now().UnixNano())
+	if _, err := owner.DB.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		owner.DB.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, err := owner.DB.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		if err != nil {
+			t.Error(err)
+		}
+		owner.DB.Close()
+	})
+	uri, err := url.Parse(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := uri.Query()
+	q.Set("search_path", schema)
+	uri.RawQuery = q.Encode()
+	s, err := Open(ctx, uri.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.DB.Close)
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func executeSQL(t *testing.T, s *Store, query string, args ...any) {
+	t.Helper()
+	if _, err := s.DB.Exec(t.Context(), query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func createFixture(t *testing.T, s *Store) (domain.Relationship, int64, int64) {
+	t.Helper()
+	ctx := t.Context()
+	executeSQL(t, s, `INSERT INTO organization VALUES(1,'Integration');
+  INSERT INTO app_user(username,password_hash,role) VALUES('operator','unused-test-hash','operator'),('checker','unused-test-hash','approver');
+  INSERT INTO entity(label) VALUES('Entity'); INSERT INTO account(entity_id,kind,label) VALUES(1,'processor','Processor'),(1,'bank','Bank');
+  INSERT INTO relationship(entity_id,label,kind,currency,left_id,right_id) VALUES(1,'Settlement','payout_bank','USD',1,2);
+  INSERT INTO rule(relationship_id,window_days,max_pool,max_subset,budget) VALUES(1,5,60,8,40000)`)
+	var left, right int64
+	err := s.Write(ctx, func(tx pgx.Tx) error {
+		seq, err := Append(ctx, tx, 1, "fixture.import", map[string]any{})
+		if err != nil {
+			return err
+		}
+		for i := 1; i <= 2; i++ {
+			var id int64
+			cat := []string{"payout_initiated", "bank_credit"}[i-1]
+			target := []*int64{&left, &right}[i-1]
+			digest := fmt.Sprintf("%064x", i)
+			err := tx.QueryRow(ctx, `INSERT INTO import_batch(account_id,user_id,format,digest,audit_seq,result)
+    VALUES($1,1,'fixture',$2,$3,'{}') RETURNING id`, i, digest, seq).Scan(&id)
+			if err != nil {
+				return err
+			}
+			row := domain.Evidence{Format: "fixture", Row: 1, AccountID: int64(i), Category: cat, Net: 100, Gross: 100, Currency: "USD", Reference: "ref_a", Effective: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}
+			err = tx.QueryRow(ctx, `INSERT INTO evidence(account_id,import_id,audit_seq,row_number,source_namespace,source_id,reference,related,payout,currency,category,effective,gross,net,quarantined,fingerprint,body)
+    VALUES($1,$2,$3,1,'fixture','fixture_a','ref_a','','','USD',$4,$5,100,100,false,$6,$7) RETURNING id`, i, id, seq, cat, row.Effective, digest, row).Scan(target)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel, _, err := Resolve(ctx, s.DB, RunInput{RelationshipID: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rel, left, right
+}
+
+func TestPostgresConcurrentAllocationAndImmutableEvidence(t *testing.T) {
+	s := openTest(t)
+	rel, left, right := createFixture(t, s)
+	ctx := t.Context()
+	write := func(units int64) error {
+		return s.Write(ctx, func(tx pgx.Tx) error {
+			seq, err := Append(ctx, tx, 1, "match.test", map[string]any{})
+			if err != nil {
+				return err
+			}
+			_, err = commitMatch(ctx, tx, rel.ID, 0, seq, domain.Match{Legs: []domain.Leg{{EvidenceID: left, Side: "left", Units: units}, {EvidenceID: right, Side: "right", Units: units}}})
+			return err
+		})
+	}
+	var group sync.WaitGroup
+	outcome := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		group.Go(func() { outcome <- write(70) })
+	}
+	group.Wait()
+	close(outcome)
+	successes := 0
+	for err := range outcome {
+		if err == nil {
+			successes++
+			continue
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatal(err)
+		}
+	}
+	if successes != 1 {
+		t.Fatal(successes)
+	}
+	if err := write(30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(ctx, `UPDATE evidence SET net=200 WHERE id=$1`, left); err == nil {
+		t.Fatal("immutable evidence updated")
+	}
+	head, err := Head(ctx, s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := Events(ctx, s.DB, head.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := audit.Verify(events, head); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 {
+		t.Fatal("failed allocation persisted an audit record")
+	}
+}
+
+func TestPostgresStaleLeaseCannotCommit(t *testing.T) {
+	s := openTest(t)
+	rel, left, right := createFixture(t, s)
+	ctx := t.Context()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	input := RunInput{RelationshipID: rel.ID, From: from, To: from.AddDate(0, 0, 20)}
+	err := s.Write(ctx, func(tx pgx.Tx) error { _, err := Queue(ctx, tx, 1, input); return err })
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executeSQL(t, s, `UPDATE job SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, first.ID)
+	second, err := s.Claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != second.ID || first.Attempt+1 != second.Attempt {
+		t.Fatal(first, second)
+	}
+	matches := reconciliation.Result{Matches: []domain.Match{{Legs: []domain.Leg{{EvidenceID: left, Side: "left", Units: 100}, {EvidenceID: right, Side: "right", Units: 100}}}}}
+	if err := s.CommitJob(ctx, first, rel, matches); !errors.Is(err, domain.ErrLease) {
+		t.Fatal(err)
+	}
+	if err := s.CommitJob(ctx, second, rel, matches); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM match_group`).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestPostgresImportIdentityAndApproval(t *testing.T) {
+	s := openTest(t)
+	_, _, _ = createFixture(t, s)
+	ctx := t.Context()
+	importOne := func(token, data string) ImportResult {
+		t.Helper()
+		var items []domain.Evidence
+		report, err := ingestion.Parse(strings.NewReader(data), ingestion.Profile{Format: "bank_csv"}, 100, func(e domain.Evidence) error { items = append(items, e); return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Stage(ctx, token, 1, 2, "bank_csv", report, items); err != nil {
+			t.Fatal(err)
+		}
+		var result ImportResult
+		err = s.Write(ctx, func(tx pgx.Tx) error {
+			out, err := Confirm(ctx, tx, 1, token)
+			result = out
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	header := "posting_date,currency,amount,transaction_id\n"
+	first := importOne("first", header+"2026-01-03,USD,1.00,deposit\n2026-01-03,USD,1.00,\n2026-01-03,USD,1.00,\n")
+	if first.Accepted != 3 {
+		t.Fatal(first)
+	}
+	duplicate := importOne("duplicate", header+"2026-01-03,USD,1.00,deposit\n2026-01-03,USD,1.00,\n2026-01-03,USD,1.00,\n")
+	if !duplicate.Duplicate || duplicate.ID != first.ID {
+		t.Fatal(duplicate)
+	}
+	conflict := importOne("conflict", header+"2026-01-03,USD,2.00,deposit\n")
+	if conflict.Conflicts != 1 || conflict.Quarantined != 1 {
+		t.Fatal(conflict)
+	}
+	var exception, proposal int64
+	if err := s.DB.QueryRow(ctx, `SELECT id FROM exception WHERE kind='conflicting_source_record'`).Scan(&exception); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Write(ctx, func(tx pgx.Tx) error {
+		var err error
+		proposal, err = Propose(ctx, tx, 1, ProposalInput{Kind: "journal", ExceptionID: exception, Currency: "USD", Debit: "variance", Credit: "reserve", Amount: "2.00", Rationale: "Synthetic exception adjustment"})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve := func(who int64) error {
+		return s.Write(ctx, func(tx pgx.Tx) error {
+			return Decide(ctx, tx, who, proposal, Decision{Approve: true, Rationale: "Independent review completed"})
+		})
+	}
+	if err := approve(1); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	outcome := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		group.Go(func() { outcome <- approve(2) })
+	}
+	group.Wait()
+	close(outcome)
+	success := 0
+	for err := range outcome {
+		if err == nil {
+			success++
+		} else if !errors.Is(err, domain.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	if success != 1 {
+		t.Fatal(success)
+	}
+	var raw json.RawMessage
+	err = s.DB.QueryRow(ctx, `SELECT to_jsonb(j) FROM journal j`).Scan(&raw)
+	if err != nil || !strings.Contains(string(raw), `"units": 200`) {
+		t.Fatal(string(raw), err)
+	}
+}
+
+func TestPostgresConservationAcrossConfiguredPairs(t *testing.T) {
+	s := openTest(t)
+	rel, left, right := createFixture(t, s)
+	ctx := t.Context()
+	executeSQL(t, s, `INSERT INTO account(entity_id,kind,label) VALUES(1,'bank','Second bank');
+  INSERT INTO relationship(entity_id,label,kind,currency,left_id,right_id) VALUES(1,'Second settlement','payout_bank','USD',1,3)`)
+	var alternate int64
+	err := s.Write(ctx, func(tx pgx.Tx) error {
+		seq, err := Append(ctx, tx, 1, "fixture.second_bank", map[string]any{})
+		if err != nil {
+			return err
+		}
+		var batch int64
+		if err := tx.QueryRow(ctx, `INSERT INTO import_batch(account_id,user_id,format,digest,audit_seq,result)
+   VALUES(3,1,'fixture',repeat('a',64),$1,'{}') RETURNING id`, seq).Scan(&batch); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `INSERT INTO evidence(account_id,import_id,audit_seq,row_number,source_namespace,source_id,reference,related,payout,currency,category,effective,gross,net,quarantined,fingerprint,body)
+   VALUES(3,$1,$2,1,'fixture','other_deposit','ref_a','','','USD','bank_credit','2026-01-03',100,100,false,repeat('b',64),'{}') RETURNING id`, batch, seq).Scan(&alternate)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocate := func(relation, right, units int64) error {
+		return s.Write(ctx, func(tx pgx.Tx) error {
+			seq, err := Append(ctx, tx, 1, "fixture.allocation", map[string]any{})
+			if err != nil {
+				return err
+			}
+			_, err = commitMatch(ctx, tx, relation, 0, seq, domain.Match{Legs: []domain.Leg{{EvidenceID: left, Side: "left", Units: units}, {EvidenceID: right, Side: "right", Units: units}}})
+			return err
+		})
+	}
+	if err := allocate(rel.ID, right, 70); err != nil {
+		t.Fatal(err)
+	}
+	if err := allocate(rel.ID+1, alternate, 100); err == nil {
+		t.Fatal("the same payout was allocated above capacity across configured bank pairs")
+	}
+	if err := allocate(rel.ID+1, alternate, 30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(ctx, `INSERT INTO allocation VALUES(1,1,$1,'right',1)`, alternate); err == nil {
+		t.Fatal("historical match accepted a new allocation leg")
+	}
+}

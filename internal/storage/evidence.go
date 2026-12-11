@@ -18,18 +18,18 @@ func collectClose(ctx context.Context, q Queryer, id int64, input RunInput) (jso
 	var result json.RawMessage
 	err := q.QueryRow(ctx, `WITH r AS (SELECT * FROM relationship WHERE id=$1),
   e AS (SELECT e.* FROM evidence e,r WHERE e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency AND e.effective>=$2 AND e.effective<$3),
-  g AS (SELECT m.* FROM match_group m WHERE relationship_id=$1 AND EXISTS(SELECT 1 FROM allocation a JOIN e ON e.id=a.evidence_id WHERE a.match_id=m.id)),
+  g AS (SELECT m.id,m.relationship_id,m.job_id,m.audit_seq,m.trace FROM match_group m WHERE relationship_id=$1 AND EXISTS(SELECT 1 FROM allocation a JOIN e ON e.id=a.evidence_id WHERE a.match_id=m.id)),
+  e2 AS (SELECT * FROM evidence WHERE id IN(SELECT id FROM e) OR id IN(SELECT a.evidence_id FROM allocation a WHERE a.match_id IN(SELECT id FROM g))),
   x AS (SELECT * FROM exception WHERE evidence_id IN (SELECT id FROM e) AND (relationship_id=$1 OR relationship_id IS NULL)),
   p AS (SELECT p.* FROM proposal p WHERE p.relationship_id=$1 OR p.exception_id IN (SELECT id FROM x))
  SELECT jsonb_build_object('period',$4::bigint,'relationship',$1::bigint,'cutoff',$5::bigint,'from',$2::timestamptz,'to',$3::timestamptz,
-  'imports',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,account_id,format,digest,audit_seq FROM import_batch WHERE id IN(SELECT import_id FROM e)) v),
+  'imports',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,account_id,format,digest,audit_seq FROM import_batch WHERE id IN(SELECT import_id FROM e2)) v),
   'rules',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM rule v WHERE relationship_id=$1),
   'runs',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,rule_id,date_from,date_to,cutoff,state,result FROM job WHERE relationship_id=$1 AND date_from<=$2 AND date_to>=$3) v),
   'matches',(SELECT coalesce(jsonb_agg(g ORDER BY g.id),'[]') FROM g),
   'allocations',(SELECT coalesce(jsonb_agg(v ORDER BY v.match_id,v.evidence_id),'[]') FROM (SELECT a.match_id,a.evidence_id,a.side,a.units::text
     FROM allocation a WHERE a.match_id IN(SELECT id FROM g)) v),
-  'evidence',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,import_id,account_id,category,currency,net::text,source_id,audit_seq FROM evidence
-   WHERE id IN(SELECT id FROM e) OR id IN(SELECT a.evidence_id FROM allocation a WHERE a.match_id IN(SELECT id FROM g))) v),
+  'evidence',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,import_id,account_id,category,currency,net::text,source_id,audit_seq FROM e2) v),
   'exceptions',(SELECT coalesce(jsonb_agg(x ORDER BY x.id),'[]') FROM x),
   'approvals',(SELECT coalesce(jsonb_agg(v ORDER BY v.proposal_id),'[]') FROM approval v JOIN p ON p.id=v.proposal_id),
   'journal',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT j.id,j.proposal_id,j.debit,j.credit,j.currency,j.units::text,j.reversal_of

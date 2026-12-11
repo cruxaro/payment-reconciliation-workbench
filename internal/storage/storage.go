@@ -87,7 +87,7 @@ func (s *Store) Migrate(ctx context.Context) error {
    GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA public TO reconcile_runtime;
    REVOKE INSERT ON schema_migration FROM reconcile_runtime;
    GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO reconcile_runtime;
-   GRANT UPDATE ON audit_cursor,allocation_guard,exception,job,app_user,close_period TO reconcile_runtime;
+   GRANT UPDATE ON audit_cursor,stage_allocation_guard,exception,job,app_user,close_period TO reconcile_runtime;
    GRANT UPDATE, DELETE ON login_session,import_preview,mapping_profile TO reconcile_runtime;`)
 		if err != nil {
 			return err

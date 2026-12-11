@@ -1,0 +1,32 @@
+# Financial model and limitations
+
+## Amounts and source evidence
+
+The domain stores signed minor units in `int64` and exposes these amounts as JSON strings. Decimal parsing checks precision and range before accepting input. Addition and subtraction check overflow. Aggregate calculations in the solver and database use wider exact integers. Fee schedules use a rational rate, fixed minor units, optional bounds, and explicit half-even, half-up, or down rounding. Check fees against the merchant's configured contract.
+
+Imports retain a digest, source scope, identifiers, original financial category, source dates, row position, fingerprint and sanitized canonical amounts. File deduplication applies within a source account. Record identity applies within a source namespace and source account. A conflicting record is quarantined with its own evidence row and diagnostic, and the original remains readable. Corrections require further investigation.
+
+## Reconciliation decisions
+
+Each relationship pins a legal entity, two source sides, and a currency. Separate capacities account for the same evidence at different stages. The database shares capacity across eligible account pairs at the same stage. Ledger-to-activity uses gross amounts for the supported payment-level events. Processor activity uses net amounts when compared with payout control evidence. The payout-to-bank relationship uses expected payout cash direction.
+
+The engine evaluates exact references, normalized references within a date window, source-attributed payout rollups, and bounded signed subset search. A reference pass can block ambiguous candidates. A subset component has limits on candidate count, total legs, retained subsets, and deterministic operations. Lookups use exact aggregates and do not assume signed values are ordered by amount. Overlapping candidates and incomplete searches are recorded as findings. Solver traces record the pass, rule, predicates, signed sums, window, solver work, ambiguity, and provenance.
+
+PostgreSQL compares signed capacity and locks guard rows. Deferred balance checks require both sides and equal signed totals. A reversal appends a decision, releases the corresponding match's capacity, and leaves the old allocation rows intact. An independently approved manual match can split a record while remaining capacity exists.
+
+## Approvals, history, and close
+
+Operators and administrators can propose financial decisions. An active user with the approver role checks the decision. The maker and checker must be different users. The proposal and decision are immutable. A journal entry stores one debit and one credit with the same positive exact amount and currency. Reversal posts a second entry with exchanged accounts. Posting, approval, and exception state changes commit together.
+
+All authority-changing application transactions share a short writer lock for sequence ordering. Replays can read the remaining capacity at a fixed audit cutoff and compare the results of two rule configurations. To simulate a historical run, use its rule and input cutoff rather than a cutoff after it committed its allocations. Replay does not write allocations, approvals, or journal entries.
+
+A close needs evidence, a covering run at a current cutoff, and no open findings in the period's evidence scope. Closed snapshots preserve their original evidence when new reports arrive. Resetting a close requires an approved reopening request. The ZIP includes the audit checkpoint, snapshot, report, and SHA-256 manifest. The CLI checks file identities, digests, the audit chain, the snapshot commitment, and signed allocation conservation. Retain the checkpoint outside the database if you need to detect rewriting by a database administrator.
+
+## Known limitations
+
+- Bank statement opening and closing balances and a business-day calendar are unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.
+- Fee comparisons cover captured payments. Refund and dispute fee contracts and dedicated lifecycle state progression are incomplete. FX reconciliation is outside the supported automatic scope.
+- Exception history includes investigation notes and immutable run findings. There is no complete projection-rebuild tool, supersession workflow for source corrections, or approval threshold configuration.
+- Replay compares baseline and alternative findings at a shared cutoff. It does not yet produce a fully materialized historical workspace, a per-item comparison report, or a complete restatement and carry-forward workflow.
+- The audit verifier checks bundle integrity relationships and match conservation. It does not independently certify a provider export or author identity.
+- Large imports use a bounded in-memory sanitized preview and a single confirmation transaction. A run accepts up to 200,000 evidence records in the expanded scope. The million-row measurements exercise only the in-memory parsers and solver. Large end-to-end performance targets remain unverified.

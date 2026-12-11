@@ -24,12 +24,6 @@ type Allocation struct {
 	Units          int64
 }
 
-type AllocationGuard struct {
-	RelationshipID int64
-	EvidenceID     int64
-	Revision       int64
-}
-
 type AppUser struct {
 	ID           int64
 	Username     string
@@ -219,6 +213,7 @@ type MatchGroup struct {
 	JobID          pgtype.Int8
 	AuditSeq       int64
 	Trace          []byte
+	CreationXid    pgtype.Uint64
 }
 
 type MatchReversal struct {
@@ -261,4 +256,19 @@ type Rule struct {
 	MaxSubset      int32
 	Budget         int32
 	CreatedAt      pgtype.Timestamptz
+}
+
+type RunFinding struct {
+	JobID      int64
+	AuditSeq   int64
+	EvidenceID int64
+	Kind       string
+	Severity   string
+	Detail     []byte
+}
+
+type StageAllocationGuard struct {
+	Kind       string
+	EvidenceID int64
+	Revision   int64
 }

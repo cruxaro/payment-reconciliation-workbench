@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getSortedRowModel, type SortingState, useReactTable } from '@tanstack/react-table';
 import { ArrowDown, ArrowDownUp, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, Inbox, LoaderCircle, Search, X } from 'lucide-react';
 import { type Row, type User, text, label } from './api';
@@ -58,11 +58,13 @@ export function Pages({ depth, more, next, previous }: { depth: number; more: bo
 
 export function Field({ title, name, type = 'text', required = true, placeholder, value, min, max, options, note }:
     { title: string; name: string; type?: string; required?: boolean; placeholder?: string; value?: string | number; min?: number; max?: number; options?: { value: string; label: string }[]; note?: string }) {
-  return <label className="field"><span>{title}</span>{options
-    ? <select name={name} required={required} defaultValue={value ?? ''}><option value="">{required ? 'Select…' : 'None'}</option>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
-    : type === 'textarea' ? <textarea name={name} required={required} placeholder={placeholder} defaultValue={value} />
-      : <input name={name} type={type} required={required} placeholder={placeholder} defaultValue={value} min={min} max={max} autoComplete={name === 'Username' ? 'username' : name === 'Password' ? 'current-password' : undefined} />}
-    {note && <small>{note}</small>}
+  const id = useId();
+  const accessibility = { 'aria-labelledby': id + '-label', 'aria-describedby': note ? id + '-note' : undefined };
+  return <label className="field"><span id={id + '-label'}>{title}</span>{options
+    ? <select {...accessibility} name={name} required={required} defaultValue={value ?? ''}><option value="">{required ? 'Select…' : 'None'}</option>{options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select>
+    : type === 'textarea' ? <textarea {...accessibility} name={name} required={required} placeholder={placeholder} defaultValue={value} />
+      : <input {...accessibility} name={name} type={type} required={required} placeholder={placeholder} defaultValue={value} min={min} max={max} autoComplete={name === 'Username' ? 'username' : name === 'Password' ? 'current-password' : undefined} />}
+    {note && <small id={id + '-note'}>{note}</small>}
   </label>;
 }
 

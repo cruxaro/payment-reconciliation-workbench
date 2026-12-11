@@ -1,0 +1,34 @@
+# Deployment, security and recovery
+
+## Local operation
+
+Run `make configure` once. It generates unique PostgreSQL passwords in a private local `.env` file. Compose starts a database, a migration command that runs as the schema owner, a restricted application service, and a separate job worker. The database port is private to the Compose network. The application publishes `127.0.0.1:8074`. Upgrade by backing up the database, building the new image, and running Compose again. Migration checksums are verified at readiness. Migrations are forward-only.
+
+For native development, set `DATABASE_URL` using a private local environment file or shell configuration. Run the migration with the owner connection. To grant a provisioned `reconcile_runtime` role, set `RECONCILE_GRANT_RUNTIME=1` for the migration command and use its own credential to run the application and worker. The migration grants access in the default `public` schema. Use `bin/reconcile doctor` to verify the active configuration and schema.
+
+## Deployment boundary
+
+A network installation requires a TLS reverse proxy, a configured `RECONCILE_ORIGIN`, and a unique `RECONCILE_SETUP_TOKEN` of at least 24 characters for initial setup. Forward the browser's `Origin` and never share the database service directly. Authenticate and authorize clients upstream where appropriate. The backend uses a Secure cookie for an HTTPS origin. Login throttling is in memory per process and source IP and username. A proxy with a single backend address shares the IP quota across its clients.
+
+Passwords use Argon2id with 19 MiB memory, two iterations, one lane, and random salts. The server generates 256-bit session and CSRF tokens, hashes session identifiers before persistence, expires sessions after 12 hours, and deletes them after sign-out or access changes. Mutations check origin, CSRF, role, and current session. There are no built-in production credentials. Use this only with people who should see all organization evidence. The deployment has a single access boundary across the organization rather than per-account user grants.
+
+Imported files are restricted by request bytes, rows, and processing time. The application retains a digest and selected financial fields. It excludes free-text descriptions, cardholder and personal contact columns, and raw archives. The file is not stored. The allowlist does not detect every possible misuse of custom identifier columns. Review source header mappings and identifier conventions before importing real records.
+
+Slog diagnostics include request and job identifiers, durations and operation classes. They omit request bodies, credentials, and source filenames. Keep application logs, the database, backups, and exports on access-controlled storage. Access administrators and the database operator are trusted. A database administrator who controls all records can rewrite an unanchored chain. Retain external audit checkpoints for periods requiring independent verification.
+
+## Backup and restore
+
+Create an encrypted or otherwise protected custom-format dump under a restricted local directory.
+
+```sh
+umask 077
+docker compose exec -T db pg_dump -U workbench_owner -Fc workbench > workbench-backup.dump
+```
+
+Restore into a new database rather than overwriting a running workbench. Create it with the schema owner, restore the dump with `pg_restore --exit-on-error`, point an isolated workbench at the restored database, run its migration command, and verify readiness and the audit checkpoint. Provision the same runtime role separately on a new PostgreSQL cluster before restoring ACLs. A custom format dump does not include cluster roles. To validate close evidence independently, run `reconcile verify --checkpoint HASH bundle.zip`.
+
+If the last administrator needs a new password, run `reconcile recover-admin --username USER` with a trusted database connection. Provide the password on standard input using a secure prompt or secret store, then clear the temporary environment and verify that prior sessions are invalidated.
+
+## Worker behavior
+
+A run claims a 20-second lease and increments its attempt token. A worker renews the lease periodically while it is active. Computation and financial writes are separate. The commit locks the job row and verifies the attempt and lease before writing and again before marking success. A worker that died before commit can be recovered after lease expiry. A worker that died after commit leaves an already succeeded job. A concurrent change to scope evidence or allocations rejects the job and requires a fresh run.

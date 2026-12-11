@@ -1,0 +1,139 @@
+package reconciliation
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"math/rand/v2"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
+)
+
+var instant = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+var rules = domain.Rule{ID: 1, WindowDays: 5, MaxPool: 60, MaxSubset: 8, Budget: 40000}
+var relation = domain.Relationship{ID: 1, LeftID: 1, RightID: 2, Kind: domain.PayoutBank, Currency: "USD"}
+
+func evidence(id, account, amount int64, category, reference string) Item {
+	return Item{domain.Evidence{ID: id, AccountID: account, Currency: "USD", Effective: instant, Category: category, Reference: reference, Net: amount, Gross: amount}, amount}
+}
+
+func TestSignedSplitAndIsolation(t *testing.T) {
+	values := []Item{evidence(1, 1, 100, "payout_initiated", "po_a"), evidence(2, 2, 125, "bank_credit", "po_a"), evidence(3, 2, -25, "bank_debit", "po_a"),
+		evidence(4, 3, 100, "bank_credit", "po_a"), evidence(5, 2, 100, "bank_credit", "po_a")}
+	values[4].Evidence.Currency = "EUR"
+	result := Run(t.Context(), relation, rules, values, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || len(result.Matches[0].Legs) != 3 {
+		t.Fatalf("%+v", result)
+	}
+	if result.Matches[0].Trace.Provenance != "inferred_reference_allocation" {
+		t.Fatal(result.Matches[0].Trace)
+	}
+	slices.Reverse(values)
+	again := Run(t.Context(), relation, rules, values, time.Time{}, time.Time{})
+	if !reflect.DeepEqual(result, again) {
+		t.Fatal("reordered equivalent inputs changed deterministic decisions")
+	}
+}
+
+func TestAmbiguityAndBudget(t *testing.T) {
+	values := []Item{evidence(1, 1, 100, "payout_initiated", ""), evidence(2, 2, 100, "bank_credit", ""), evidence(3, 2, 100, "bank_credit", "")}
+	result := Run(t.Context(), relation, rules, values, time.Time{}, time.Time{})
+	if len(result.Matches) != 0 || len(result.Findings) != 3 || result.Findings[0].Kind != "overlapping_candidates" {
+		t.Fatalf("%+v", result)
+	}
+	limited := rules
+	limited.Budget = 10
+	for i := int64(4); i < 25; i++ {
+		values = append(values, evidence(i, 2, 25, "bank_credit", ""))
+	}
+	limitedResult := Run(t.Context(), relation, limited, values, time.Time{}, time.Time{})
+	if len(limitedResult.Matches) != 0 || len(limitedResult.Findings) != len(values) || !limitedResult.Findings[0].Trace.Incomplete {
+		t.Fatalf("%+v", limitedResult)
+	}
+}
+
+func TestPayoutTotalDoesNotAttestCoverage(t *testing.T) {
+	rel := domain.Relationship{LeftID: 1, RightID: 1, Kind: domain.ActivityPayout, Currency: "USD"}
+	charge, payout := evidence(1, 1, 100, "charge_captured", ""), evidence(2, 1, 100, "payout_initiated", "")
+	charge.Evidence.Payout, payout.Evidence.Payout = "po_a", "po_a"
+	input := []Item{charge, payout}
+	result := Run(t.Context(), rel, rules, input, time.Time{}, time.Time{})
+	if len(result.Matches) != 0 || len(result.Findings) != 2 {
+		t.Fatalf("%+v", result)
+	}
+	input[1].Evidence.ControlCount = 1
+	input[1].Evidence.ControlRef = "report_control"
+	result = Run(t.Context(), rel, rules, input, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || len(result.Findings) != 0 {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestSubsetEnumerationAgreesWithOracle(t *testing.T) {
+	rng := rand.New(rand.NewPCG(42, 17))
+	for trial := 0; trial < 500; trial++ {
+		n := rng.IntN(9) + 1
+		values := make([]Item, n)
+		for i := range values {
+			values[i] = evidence(int64(i+1), 2, int64(rng.IntN(140)-70), "bank_credit", "")
+		}
+		max := rng.IntN(5) + 1
+		oracle := map[string]int{}
+		for mask := 1; mask < 1<<n; mask++ {
+			total := new(big.Int)
+			cardinality := 0
+			for i := 0; i < n; i++ {
+				if mask>>i&1 != 0 {
+					total.Add(total, big.NewInt(values[i].Remaining))
+					cardinality++
+				}
+			}
+			if cardinality <= max {
+				oracle[total.String()]++
+			}
+		}
+		got := map[string]int{}
+		budget := 1000
+		if !enumerate(values, max, &budget, func(s subset) bool { got[s.key]++; return true }) || !reflect.DeepEqual(oracle, got) {
+			t.Fatalf("trial %d differs from exhaustive masks", trial)
+		}
+	}
+}
+
+func BenchmarkExactMatching(b *testing.B) {
+	for _, size := range []int{10000, 100000, 1000000} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			input := make([]Item, 0, size)
+			for i := 0; i < size/2; i++ {
+				ref := fmt.Sprintf("po_%07d", i)
+				input = append(input, evidence(int64(i*2+1), 1, 100, "payout_initiated", ref), evidence(int64(i*2+2), 2, 100, "bank_credit", ref))
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				got := Run(context.Background(), relation, rules, input, time.Time{}, time.Time{})
+				if len(got.Matches) != size/2 {
+					b.Fatal(len(got.Matches))
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkGuardedSolver(b *testing.B) {
+	input := []Item{evidence(1, 1, 49, "payout_initiated", "")}
+	for i := int64(2); i < 61; i++ {
+		input = append(input, evidence(i, 2, i%3+1, "bank_credit", ""))
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		result := Run(context.Background(), relation, rules, input, time.Time{}, time.Time{})
+		if len(result.Matches) != 0 || !result.Findings[0].Trace.Incomplete {
+			b.Fatal("incomplete search not identified")
+		}
+	}
+}

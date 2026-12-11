@@ -58,8 +58,8 @@ func validRange(input RunInput) bool {
 func Resolve(ctx context.Context, q Queryer, input RunInput) (domain.Relationship, domain.Rule, error) {
 	var rel domain.Relationship
 	var rule domain.Rule
-	err := q.QueryRow(ctx, `SELECT id,entity_id,left_id,right_id,kind,currency,label FROM relationship WHERE id=$1`, input.RelationshipID).
-		Scan(&rel.ID, &rel.EntityID, &rel.LeftID, &rel.RightID, &rel.Kind, &rel.Currency, &rel.Label)
+	err := q.QueryRow(ctx, `SELECT r.id,r.entity_id,r.left_id,r.right_id,r.kind,r.currency,r.label,a.source_ref FROM relationship r JOIN account a ON a.id=r.left_id WHERE r.id=$1`, input.RelationshipID).
+		Scan(&rel.ID, &rel.EntityID, &rel.LeftID, &rel.RightID, &rel.Kind, &rel.Currency, &rel.Label, &rel.LedgerScope)
 	if err != nil {
 		return rel, rule, err
 	}
@@ -150,10 +150,10 @@ func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relatio
  SELECT e.id,e.body,e.account_id,e.import_id,e.ingested,e.audit_seq,COALESCE(a.used,0)::bigint
  FROM scope e LEFT JOIN LATERAL (
    SELECT sum(l.units) used FROM allocation l JOIN match_group m ON m.id=l.match_id
-   WHERE l.evidence_id=e.id AND l.relationship_id=$8 AND m.audit_seq<=$4
+   WHERE l.evidence_id=e.id AND m.audit_seq<=$4 AND l.relationship_id IN(SELECT id FROM relationship WHERE kind=$8)
     AND NOT EXISTS (SELECT 1 FROM match_reversal r WHERE r.match_id=m.id AND r.audit_seq<=$4)
  ) a ON true ORDER BY e.id LIMIT 200001`, rel.LeftID, rel.RightID, rel.Currency, input.Cutoff, input.From.Add(-expand), input.To.Add(expand),
-		rel.LeftID, rel.ID)
+		rel.LeftID, rel.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -315,10 +315,10 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 		}
 		var changed bool
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE account_id IN ($1,$2) AND currency=$3 AND audit_seq>$4)
-    OR EXISTS(SELECT 1 FROM match_group WHERE relationship_id=$5 AND audit_seq>$4)
-    OR EXISTS(SELECT 1 FROM match_reversal r JOIN match_group g ON g.id=r.match_id WHERE g.relationship_id=$5 AND r.audit_seq>$4)
+    OR EXISTS(SELECT 1 FROM match_group g JOIN relationship r ON r.id=g.relationship_id WHERE r.kind=$5 AND (r.left_id IN($1,$2) OR r.right_id IN($1,$2)) AND g.audit_seq>$4)
+    OR EXISTS(SELECT 1 FROM match_reversal v JOIN match_group g ON g.id=v.match_id JOIN relationship r ON r.id=g.relationship_id WHERE r.kind=$5 AND (r.left_id IN($1,$2) OR r.right_id IN($1,$2)) AND v.audit_seq>$4)
     OR EXISTS(SELECT 1 FROM fee_schedule WHERE account_id IN ($1,$2) AND currency=$3 AND audit_seq>$4)`,
-			rel.LeftID, rel.RightID, rel.Currency, job.Cutoff, rel.ID).Scan(&changed)
+			rel.LeftID, rel.RightID, rel.Currency, job.Cutoff, rel.Kind).Scan(&changed)
 		if err != nil {
 			return err
 		}
@@ -341,6 +341,10 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 			return err
 		}
 		for _, finding := range result.Findings {
+			if _, err := tx.Exec(ctx, `INSERT INTO run_finding(job_id,audit_seq,evidence_id,kind,severity,detail) VALUES($1,$2,$3,$4,$5,$6)`,
+				job.ID, seq, finding.EvidenceID, finding.Kind, finding.Severity, finding.Trace); err != nil {
+				return err
+			}
 			key := fmt.Sprintf("run:%d:%d:%s", rel.ID, finding.EvidenceID, finding.Kind)
 			_, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,kind,severity,detail)
     VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(scope_key) DO UPDATE SET detail=excluded.detail,severity=excluded.severity,

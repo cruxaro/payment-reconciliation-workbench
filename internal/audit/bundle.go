@@ -26,9 +26,20 @@ type snapshotModel struct {
 	Matches []struct {
 		ID int64 `json:"id"`
 	} `json:"matches"`
+	Imports []struct {
+		ID       int64  `json:"id"`
+		Account  int64  `json:"account_id"`
+		Sequence int64  `json:"audit_seq"`
+		Digest   string `json:"digest"`
+	} `json:"imports"`
 	Evidence []struct {
-		ID int64 `json:"id"`
+		ID       int64  `json:"id"`
+		Import   int64  `json:"import_id"`
+		Account  int64  `json:"account_id"`
+		Sequence int64  `json:"audit_seq"`
+		Currency string `json:"currency"`
 	} `json:"evidence"`
+
 	Allocations []struct {
 		Match    int64  `json:"match_id"`
 		Evidence int64  `json:"evidence_id"`
@@ -177,24 +188,46 @@ func checkSnapshot(raw []byte, events []Event) (snapshotModel, error) {
 	if err != nil || hash != detail.Digest {
 		return s, errors.New("snapshot digest differs from close decision")
 	}
-	evidence := make(map[int64]bool)
+	type provenance struct{ account, seq int64 }
+	imports := map[int64]provenance{}
+	for _, source := range s.Imports {
+		_, found := imports[source.ID]
+		hash, err := hex.DecodeString(source.Digest)
+		if found || source.ID < 1 || source.Account < 1 || source.Sequence < 1 || source.Sequence > s.Cutoff || err != nil || len(hash) != sha256.Size {
+			return s, errors.New("invalid source digest or import provenance")
+		}
+		imports[source.ID] = provenance{source.Account, source.Sequence}
+	}
+	evidence := make(map[int64]string)
 	for _, row := range s.Evidence {
-		evidence[row.ID] = true
+		source, found := imports[row.Import]
+		if !found || source.account != row.Account || source.seq != row.Sequence || row.ID < 1 || evidence[row.ID] != "" || row.Currency == "" {
+			return s, errors.New("invalid evidence provenance")
+		}
+		evidence[row.ID] = row.Currency
 	}
 	type sum struct {
-		left, right *big.Int
-		seen        map[int64]bool
+		left, right           *big.Int
+		leftCount, rightCount int
+		currency              string
+		seen                  map[int64]bool
 	}
-	matches := make(map[int64]sum)
+	matches := make(map[int64]*sum)
 	for _, match := range s.Matches {
-		matches[match.ID] = sum{new(big.Int), new(big.Int), map[int64]bool{}}
+		if match.ID < 1 || matches[match.ID] != nil {
+			return s, errors.New("invalid match identity")
+		}
+		matches[match.ID] = &sum{left: new(big.Int), right: new(big.Int), seen: map[int64]bool{}}
 	}
+
 	for _, leg := range s.Allocations {
 		m, ok := matches[leg.Match]
-		if !ok || !evidence[leg.Evidence] || m.seen[leg.Evidence] {
+		currency := evidence[leg.Evidence]
+		if !ok || currency == "" || (m.currency != "" && m.currency != currency) || m.seen[leg.Evidence] {
 			return s, errors.New("allocation does not identify unique matching evidence")
 		}
 		m.seen[leg.Evidence] = true
+		m.currency = currency
 		units, ok := new(big.Int).SetString(leg.Units, 10)
 		if !ok || units.Sign() == 0 || !units.IsInt64() {
 			return s, errors.New("invalid allocation amount")
@@ -202,14 +235,16 @@ func checkSnapshot(raw []byte, events []Event) (snapshotModel, error) {
 		switch leg.Side {
 		case "left":
 			m.left.Add(m.left, units)
+			m.leftCount++
 		case "right":
 			m.right.Add(m.right, units)
+			m.rightCount++
 		default:
 			return s, errors.New("invalid allocation side")
 		}
 	}
 	for _, m := range matches {
-		if len(m.seen) < 2 || m.left.Cmp(m.right) != 0 {
+		if m.leftCount == 0 || m.rightCount == 0 || m.left.Cmp(m.right) != 0 {
 			return s, errors.New("unbalanced match")
 		}
 	}

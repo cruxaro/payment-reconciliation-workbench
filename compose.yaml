@@ -1,0 +1,72 @@
+name: payment-reconciliation-workbench
+services:
+  db:
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    shm_size: 128mb
+    environment:
+      POSTGRES_DB: workbench
+      POSTGRES_USER: workbench_owner
+      POSTGRES_PASSWORD: ${RECONCILE_DB_OWNER_PASSWORD:?run make configure}
+      RECONCILE_DB_RUNTIME_PASSWORD: ${RECONCILE_DB_RUNTIME_PASSWORD:?run make configure}
+    volumes:
+      - database:/var/lib/postgresql
+      - ./deploy/init-postgres.sh:/docker-entrypoint-initdb.d/10-runtime.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workbench_owner -d workbench -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: payment-reconciliation-workbench:local
+    pull_policy: never
+    build: .
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://workbench_owner:${RECONCILE_DB_OWNER_PASSWORD:?run make configure}@db:5432/workbench?sslmode=disable
+      RECONCILE_GRANT_RUNTIME: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+
+  app:
+    image: payment-reconciliation-workbench:local
+    pull_policy: never
+    environment:
+      DATABASE_URL: postgres://reconcile_runtime:${RECONCILE_DB_RUNTIME_PASSWORD:?run make configure}@db:5432/workbench?sslmode=disable
+      RECONCILE_BIND: 0.0.0.0:8074
+      RECONCILE_ORIGIN: ${RECONCILE_ORIGIN:-http://127.0.0.1:8074}
+      RECONCILE_SETUP_TOKEN: ${RECONCILE_SETUP_TOKEN:-}
+      RECONCILE_EXTERNAL_WORKER: "1"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${RECONCILE_PORT:-8074}:8074"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8074/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  worker:
+    image: payment-reconciliation-workbench:local
+    pull_policy: never
+    command: ["worker"]
+    environment:
+      DATABASE_URL: postgres://reconcile_runtime:${RECONCILE_DB_RUNTIME_PASSWORD:?run make configure}@db:5432/workbench?sslmode=disable
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+volumes:
+  database:

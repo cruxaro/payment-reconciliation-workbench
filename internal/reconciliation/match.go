@@ -94,6 +94,10 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			}
 			side = "right"
 		}
+		if relationship.Kind == domain.LedgerActivity && side == "left" &&
+			((relationship.LedgerScope == "" && row.Reference == "") || (relationship.LedgerScope != "" && row.LedgerAccount != relationship.LedgerScope)) {
+			continue
+		}
 		_, eligible := Capacity(relationship.Kind, side, row)
 		if !eligible || item.Remaining == 0 || invalidPayout[payoutKey(row)] {
 			continue
@@ -120,6 +124,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 	} else {
 		e.pairs(left, right, false)
 		e.pairs(left, right, true)
+		e.referenceSplits(left, right)
 		e.combinations(left, right)
 	}
 	missing := map[string][2]string{
