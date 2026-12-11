@@ -263,12 +263,18 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 	var exceptions, importIssues, evidence int
 	var run bool
 	err = q.QueryRow(ctx, `WITH scope AS (
-  SELECT e.id,e.audit_seq,e.quarantined FROM evidence e JOIN relationship r ON r.id=$1 AND e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency
+  SELECT e.id,e.audit_seq,e.import_id FROM evidence e JOIN relationship r ON r.id=$1 AND e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency
    WHERE e.effective>=$2 AND e.effective<$3
  ) SELECT (SELECT count(*) FROM scope),
   (SELECT count(*) FROM exception x JOIN scope s ON s.id=x.evidence_id WHERE x.relationship_id=$1 AND x.status<>'resolved'),
-  (SELECT count(*) FROM exception x JOIN scope s ON s.id=x.evidence_id WHERE x.relationship_id IS NULL AND x.status<>'resolved'),
-  EXISTS(SELECT 1 FROM job WHERE relationship_id=$1 AND state='succeeded' AND date_from<=$2 AND date_to>=$3 AND cutoff>=(SELECT coalesce(max(audit_seq),0) FROM scope))`,
+  (SELECT count(*) FROM exception x WHERE x.relationship_id IS NULL AND x.status<>'resolved' AND
+    (x.evidence_id IN(SELECT id FROM scope) OR (x.evidence_id IS NULL AND x.import_id IN(SELECT import_id FROM scope)))),
+  EXISTS(SELECT 1 FROM job WHERE relationship_id=$1 AND state='succeeded' AND date_from<=$2 AND date_to>=$3
+    AND cutoff>=greatest(
+      (SELECT coalesce(max(audit_seq),0) FROM scope),
+      (SELECT coalesce(max(v.audit_seq),0) FROM match_reversal v
+       JOIN allocation a ON a.match_id=v.match_id JOIN scope s ON s.id=a.evidence_id WHERE a.relationship_id=$1)
+    ))`,
 		input.RelationshipID, input.From, input.To).Scan(&evidence, &exceptions, &importIssues, &run)
 	if err != nil {
 		return check, input, err

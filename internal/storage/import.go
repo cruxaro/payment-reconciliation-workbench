@@ -152,6 +152,12 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 			return result, err
 		}
 	}
+	if result.Report.Errors > 0 {
+		if _, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,import_id,kind,severity,detail) VALUES($1,$2,'invalid_source_rows','error',$3)`,
+			fmt.Sprintf("import:%d:invalid", result.ID), result.ID, map[string]int{"invalid_rows": result.Report.Errors}); err != nil {
+			return result, err
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,import_id,kind,severity,detail)
   SELECT 'late:'||p.id||':'||e.id,p.relationship_id,e.id,$1,'late_arriving_evidence','warning',jsonb_build_object('period_id',p.id)
   FROM evidence e JOIN relationship r ON e.account_id IN(r.left_id,r.right_id) AND r.currency=e.currency

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 
 const credentials = (name: string) => ({
   username: name,
@@ -229,6 +229,16 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   const verified = JSON.parse(execFileSync(verifier, ['verify', destination], { encoding: 'utf8' }));
   expect(verified.Sequence).toBeGreaterThan(0);
   expect(verified.Hash).toMatch(/^[a-f0-9]{64}$/);
+  await nav(page, 'Import workbench');
+  await upload(page, 'bank_csv', 'Operations bank', 'late-bank.csv',
+    'transaction_id,reference,posting_date,value_date,amount,currency\nlate_bd_1,unexplained,2026-01-08,2026-01-08,4.00,USD\n');
+  await nav(page, 'Exception queue');
+  await expect(page.getByRole('button', { name: 'Late arriving evidence' })).toBeVisible();
+  const repeatDownload = approval.waitForEvent('download');
+  await approval.getByRole('link', { name: 'Export evidence bundle' }).click();
+  const again = info.outputPath('close-evidence-after-late-import.zip');
+  await (await repeatDownload).saveAs(again);
+  expect(readFileSync(again)).toEqual(readFileSync(destination));
   await checkerContext.close();
 
   await nav(page, 'Close overview');

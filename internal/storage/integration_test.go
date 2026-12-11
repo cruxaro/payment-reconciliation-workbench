@@ -21,7 +21,7 @@ import (
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/reconciliation"
 )
 
-func openTest(t *testing.T) *Store {
+func openTest(t testing.TB) *Store {
 	t.Helper()
 	source := os.Getenv("WORKBENCH_TEST_DATABASE")
 	if source == "" {
@@ -68,14 +68,14 @@ func openTest(t *testing.T) *Store {
 	return s
 }
 
-func executeSQL(t *testing.T, s *Store, query string, args ...any) {
+func executeSQL(t testing.TB, s *Store, query string, args ...any) {
 	t.Helper()
 	if _, err := s.DB.Exec(t.Context(), query, args...); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func createFixture(t *testing.T, s *Store) (domain.Relationship, int64, int64) {
+func createFixture(t testing.TB, s *Store) (domain.Relationship, int64, int64) {
 	t.Helper()
 	ctx := t.Context()
 	executeSQL(t, s, `INSERT INTO organization VALUES(1,'Integration');
@@ -338,4 +338,42 @@ func TestPostgresConservationAcrossConfiguredPairs(t *testing.T) {
 	if _, err := s.DB.Exec(ctx, `INSERT INTO allocation VALUES(1,1,$1,'right',1)`, alternate); err == nil {
 		t.Fatal("historical match accepted a new allocation leg")
 	}
+}
+
+func BenchmarkConfirmPostgres10k(b *testing.B) {
+	s := openTest(b)
+	_, _, _ = createFixture(b, s)
+	ctx := b.Context()
+	const size = 10000
+	at := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		items := make([]domain.Evidence, size)
+		for j := range items {
+			items[j] = domain.Evidence{Row: j + 1, Format: "bank_csv", SourceID: fmt.Sprintf("benchmark_%d_%d", i, j),
+				Category: "bank_credit", SourceCategory: "bank_credit", Currency: "USD", Net: 1200, Gross: 1200, Effective: at}
+		}
+		token := fmt.Sprintf("benchmark_%d", i)
+		report := ingestion.Result{Digest: fmt.Sprintf("%064x", i+100), Rows: size, Accepted: size}
+		if err := s.Stage(ctx, token, 1, 2, "bank_csv", report, items); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		err := s.Write(ctx, func(tx pgx.Tx) error {
+			result, err := Confirm(ctx, tx, 1, token)
+			if err != nil {
+				return err
+			}
+			if result.Accepted != size {
+				return fmt.Errorf("expected %d rows, confirmed %d", size, result.Accepted)
+			}
+			return nil
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(size*b.N)/b.Elapsed().Seconds(), "rows/s")
 }

@@ -78,7 +78,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 		if row.Category == "payout_failed" || row.Category == "payout_reversed" {
 			invalidPayout[payoutKey(row)] = true
 		}
-		if row.Category == "unsupported" && row.Payout != "" {
+		if row.Quarantined && row.Payout != "" {
 			omittedPayout[payoutKey(row)] = true
 		}
 	}
@@ -368,7 +368,7 @@ func (e *engine) rollup(left, right []Item, omitted map[string]bool) {
 		trace := e.trace("payout_rollup", "unresolved", items, []Item{payout})
 		trace.Candidates = len(items)
 		trace.Predicates = append(trace.Predicates, "processor attribution", "independent item-count control")
-		if payout.Evidence.Payout == "" || len(payouts[key]) != 1 || omitted[key] || payout.Evidence.ControlCount == 0 || payout.Evidence.ControlCount != len(items) || trace.LeftAmount != trace.RightAmount {
+		if payout.Evidence.Payout == "" || len(payouts[key]) != 1 || omitted[key] || payout.Evidence.ControlRef == "" || payout.Evidence.ControlCount == 0 || payout.Evidence.ControlCount != len(items) || trace.LeftAmount != trace.RightAmount {
 			trace.Incomplete = true
 			if e.linked(items, []Item{payout}) {
 				e.find("incomplete_payout", payout, trace)

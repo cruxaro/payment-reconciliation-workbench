@@ -4,7 +4,7 @@ The workbench is a private development build. The release acceptance criteria in
 
 ## Browser workflow
 
-Playwright ran against PostgreSQL 18.6 and the real HTTP server on macOS. The test sets up a blank workspace, configures the accounts and fee contract, imports Stripe itemized activity, payout controls, ledger journals, and bank evidence, and checks duplicate-file handling. It reconciles all three relationships, reviews a payout, investigates an exception, posts and reverses an adjustment through an independent approver, compares rules in replay, closes an eligible period, and downloads a bundle verified by the CLI. The fixture is entirely synthetic. The suite checks keyboard interaction, horizontal overflow, and axe WCAG 2/2.1 A and AA violations at 1440 and 390 pixels.
+Playwright ran against PostgreSQL 18.6 and the real HTTP server on macOS. The test sets up a blank workspace, configures the accounts and fee contract, imports Stripe itemized activity, payout controls, ledger journals, and bank evidence, and checks duplicate-file handling. It reconciles all three relationships, reviews a payout, investigates an exception, posts and reverses an adjustment through an independent approver, compares rules in replay, closes an eligible period, and downloads a bundle verified by the CLI. It imports late evidence and compares the resulting archive with the original closed snapshot. The fixture is entirely synthetic. The suite checks keyboard interaction, horizontal overflow, and axe WCAG 2/2.1 A and AA violations at 1440 and 390 pixels.
 
 - [Close overview](screenshots/close-overview.png)
 - [Settlement inspector](screenshots/settlement-inspector.png)
@@ -29,7 +29,19 @@ go test ./internal/ingestion ./internal/reconciliation -run '^$' -bench . -bench
 | Exact matching | 1,000,000 | 2.234 s | 4.34 GB |
 | Guarded subset search | 60 | 41.94 ms | 129.48 MB |
 
-The 60-item adversarial subset search returned incomplete and committed no match. The million-event results are microbenchmarks above the configured run limit. They do not establish an end-to-end import or reconciliation target. Benchmarks for large PostgreSQL inserts, historical replay, and audit verification remain incomplete.
+The 60-item adversarial subset search returned incomplete and committed no match. The million-event results are microbenchmarks above the configured run limit. They do not establish an end-to-end import or reconciliation target. A separate on-host PostgreSQL 18.6 confirmation benchmark used Go 1.27.5 and a 10,000-row staged bank preview. The confirmation transaction, including record identity checks, audit append, and evidence inserts, took 641.8 ms (15,581 rows per second) and allocated 115.60 MB in Go. The measurement excludes preview and upload and is a single timed sample. Larger PostgreSQL imports, historical replay duration, and audit throughput remain unmeasured.
+
+```sh
+go test ./internal/storage -run '^$' -bench '^BenchmarkConfirmPostgres10k$' -benchtime=1x -count=1 -benchmem
+```
+
+Set `WORKBENCH_TEST_DATABASE` to an owner connection for a disposable PostgreSQL instance or database. The benchmark creates and removes its own schema.
+
+## Recovery verification
+
+A native worker test forced an actual SIGKILL while a job held attempt 1 but was waiting to enter the financial commit transaction. A separate process reclaimed the expired lease and completed attempt 2. The database contained one completed-job audit event for that run.
+
+A custom-format dump of the synthetic browser workspace was restored into a separate PostgreSQL database. Readiness passed using the restricted runtime role, and the original and restored audit checkpoints agreed at sequence 30.
 
 ## Security and dependency verification
 
