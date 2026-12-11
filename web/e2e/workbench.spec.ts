@@ -148,6 +148,9 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await run(page, 'USD ledger to Stripe');
   await run(page, 'USD activity to payout');
   await run(page, 'USD payout to bank');
+  await page.getByRole('row').filter({ hasText: 'USD payout to bank' }).getByRole('button').click();
+  const leftBalance = page.getByRole('table', { name: 'Evidence balances' }).getByRole('row', { name: /Left positive/ });
+  await expect(leftBalance.getByRole('cell').nth(4)).toHaveText('193.90 USD');
 
   await nav(page, 'Settlements');
   await page.getByRole('button', { name: 'po_oc_1', exact: true }).click();

@@ -3,6 +3,7 @@ package reconciliation
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"reflect"
@@ -102,6 +103,30 @@ func TestPayoutLifecycleReview(t *testing.T) {
 	slices.Reverse(values)
 	if again := Run(t.Context(), relation, rules, values, instant, instant.AddDate(0, 0, 1)); !reflect.DeepEqual(result, again) {
 		t.Fatalf("lifecycle decisions changed under input reordering: %+v", again)
+	}
+}
+
+func TestRunBalancesKeepUnresolvedAmountsBySign(t *testing.T) {
+	partial := evidence(1, 1, 150, "payout_initiated", "partly-paid")
+	partial.Remaining = 100
+	values := []Item{
+		partial,
+		evidence(2, 2, 100, "bank_credit", "partly-paid"),
+		evidence(3, 2, -40, "bank_debit", "unexplained-debit"),
+		evidence(4, 1, math.MaxInt64, "payout_initiated", "large-payout-a"),
+		evidence(5, 1, math.MaxInt64, "payout_initiated", "large-payout-b"),
+	}
+	result := Run(t.Context(), relation, rules, values, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || result.Currency != "USD" {
+		t.Fatal(result)
+	}
+	want := []Balance{
+		{Side: "left", Sign: "positive", SourceUnits: "18446744073709551764", PriorUnits: "50", NewUnits: "100", UnresolvedUnits: "18446744073709551614", UnresolvedEvidence: 2},
+		{Side: "right", Sign: "positive", SourceUnits: "100", PriorUnits: "0", NewUnits: "100", UnresolvedUnits: "0"},
+		{Side: "right", Sign: "negative", SourceUnits: "-40", PriorUnits: "0", NewUnits: "0", UnresolvedUnits: "-40", UnresolvedEvidence: 1},
+	}
+	if !slices.Equal(want, result.Balances) {
+		t.Fatalf("got %+v, want %+v", result.Balances, want)
 	}
 }
 

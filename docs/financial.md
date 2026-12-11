@@ -12,6 +12,8 @@ Each relationship pins a legal entity, two source sides, and a currency. Separat
 
 The engine evaluates exact references, normalized references within a date window, source-attributed payout rollups, and bounded signed subset search. A reference pass can block ambiguous candidates. A subset component has limits on candidate count, total legs, retained subsets, and deterministic operations. Lookups use exact aggregates and do not assume signed values are ordered by amount. Overlapping candidates and incomplete searches are recorded as findings. Solver traces record the pass, rule, predicates, signed sums, window, solver work, ambiguity, and provenance.
 
+Completed runs and replays report evidence balances for eligible, in-period records. Each side and sign has its own row so a debit and a credit cannot hide each other's unresolved amounts. The signed source total equals allocations already present in the stage at the audit cutoff, plus allocations made by the run, plus unresolved units. A match can include supporting evidence dated outside the report range. Those legs are included in the match trace. Quarantined records appear in the source exception queue.
+
 PostgreSQL compares signed capacity and locks guard rows. Deferred balance checks require both sides and equal signed totals. A reversal appends a decision, releases the corresponding match's capacity, and leaves the old allocation rows intact. An independently approved manual match can split a record while remaining capacity exists.
 
 ## Approvals, history, and close

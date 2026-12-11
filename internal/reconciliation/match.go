@@ -20,6 +20,8 @@ type Item struct {
 type Result struct {
 	Matches  []domain.Match
 	Findings []domain.Finding
+	Currency string
+	Balances []Balance
 }
 
 func Capacity(kind, side string, evidence domain.Evidence) (int64, bool) {
@@ -58,12 +60,15 @@ type engine struct {
 	rule          domain.Rule
 	result        Result
 	blocked       map[int64]bool
+	balances      map[balanceGroup]*balanceTotals
 	after, before time.Time
 }
 
 func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule, input []Item, after, before time.Time) Result {
-	e := engine{ctx: ctx, relationship: relationship, rule: rule, blocked: make(map[int64]bool), after: after, before: before}
+	e := engine{ctx: ctx, relationship: relationship, rule: rule, blocked: make(map[int64]bool),
+		balances: make(map[balanceGroup]*balanceTotals, 4), after: after, before: before}
 	e.result.Matches, e.result.Findings = []domain.Match{}, []domain.Finding{}
+	e.result.Currency = relationship.Currency
 	if !rule.Valid() {
 		return e.result
 	}
@@ -107,7 +112,10 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			e.find(row.Category, item, e.payoutReview(side, item, row))
 			continue
 		}
-		_, eligible := Capacity(relationship.Kind, side, row)
+		capacity, eligible := Capacity(relationship.Kind, side, row)
+		if eligible && e.inside(item) {
+			e.countInScope(side, capacity, item.Remaining)
+		}
 		if terminal, found := terminalPayout[payoutKey(row)]; eligible && found {
 			e.find(terminal.Category, item, e.payoutReview(side, item, terminal))
 			continue
@@ -160,6 +168,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			}
 		}
 	}
+	e.result.Balances = e.summarizeBalances()
 	return e.result
 }
 
@@ -251,6 +260,9 @@ func (e *engine) match(left, right []Item, trace domain.Trace) {
 		for _, item := range set {
 			e.blocked[item.Evidence.ID] = true
 			legs = append(legs, domain.Leg{EvidenceID: item.Evidence.ID, Side: side, Units: item.Remaining})
+			if e.inside(item) {
+				e.countAllocation(side, item.Remaining)
+			}
 		}
 	}
 	trace.Outcome = "matched"

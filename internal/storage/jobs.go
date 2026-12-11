@@ -334,7 +334,8 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 		if changed {
 			return domain.ErrConflict
 		}
-		summary := map[string]any{"job": job.ID, "matches": len(result.Matches), "findings": len(result.Findings), "cutoff": job.Cutoff}
+		summary := map[string]any{"job": job.ID, "matches": len(result.Matches), "findings": len(result.Findings), "cutoff": job.Cutoff,
+			"currency": rel.Currency, "balances": result.Balances}
 		seq, err := Append(ctx, tx, job.Actor, "run.completed", summary)
 		if err != nil {
 			return err

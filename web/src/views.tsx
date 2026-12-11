@@ -200,6 +200,19 @@ function MiniTable({ title, value, columns }: { title: string; value: unknown; c
   return <section className="detail-section"><h3>{title}</h3>{items.length ? <Table data={items} columns={columns} caption={title} /> : <p className="muted">No records.</p>}</section>;
 }
 
+function RunBalances({ value, currency, title }: { value: unknown; currency: unknown; title: string }) {
+  const entries = rows(value).map((row, i) => ({ ...row, id: i + 1 }));
+  if (!entries.length) return null;
+  return <MiniTable title={title} value={entries} columns={[
+    { key: 'Side', title: 'Side and sign', render: row => `${label(row.Side)} ${String(row.Sign)}` },
+    { key: 'SourceUnits', title: 'Evidence', render: row => amount(row.SourceUnits, currency), mono: true },
+    { key: 'PriorUnits', title: 'Allocated at cutoff', render: row => amount(row.PriorUnits, currency), mono: true },
+    { key: 'NewUnits', title: 'Allocated by run', render: row => amount(row.NewUnits, currency), mono: true },
+    { key: 'UnresolvedUnits', title: 'Unresolved', render: row => amount(row.UnresolvedUnits, currency), mono: true },
+    { key: 'UnresolvedEvidence', title: 'Unresolved records' },
+  ]} />;
+}
+
 function Inspector({ resource, row, user, save }: { resource: string; row: Row; user: User; save: (path: string, input: object) => Promise<void> }) {
   const [action, setAction] = useState('');
   const [message, setMessage] = useState('');
@@ -209,6 +222,7 @@ function Inspector({ resource, row, user, save }: { resource: string; row: Row; 
   const approver = user.Role === 'approver';
   const trace = nested(row.trace);
   const details = nested(row.details);
+  const run = nested(row.result);
   const id = row.id;
   const call = async (path: string, body: object = {}) => {
     setWorking(true); setMessage(''); setError(null);
@@ -220,6 +234,7 @@ function Inspector({ resource, row, user, save }: { resource: string; row: Row; 
   return <div className="inspector-body">
     <div className="record-title"><strong>{heading}</strong>{typeof row.status === 'string' && <Pill value={row.status} />}</div>
     {resource === 'settlements' && <SettlementComposition row={row} />}
+    {resource === 'runs' && <RunBalances value={run.balances} currency={run.currency} title="Evidence balances" />}
     {resource === 'matches' && <><MiniTable title="Allocated evidence" value={rows(row.legs).map((leg, i) => ({ ...leg, id: i + 1 }))}
       columns={[asLabel('side', 'Side'), { key: 'source_id', title: 'Source', mono: true }, { key: 'account', title: 'Account' },
         { key: 'units', title: 'Allocated', render: leg => amount(leg.units, row.currency), mono: true }]} />
@@ -396,6 +411,7 @@ export function ReplayView({ user }: { user: User }) {
     {result && <section className="panel"><div className="panel-heading"><div><h2>Replay outcomes</h2><p>Evidence cutoff #{result.Cutoff}</p></div>
       <a className="button" download={'replay-' + result.Cutoff + '.json'} href={'data:application/json,' + encodeURIComponent(JSON.stringify(result, null, 2))}><Download size={15} /> Export replay</a></div>
       <div className="replay-results">{panels.map(({ title, value }) => <div className="panel-body" key={title}><h3>{title}</h3><Properties data={{ Matches: value.Matches.length, Findings: value.Findings.length }} />
+        <RunBalances value={value.Balances} currency={value.Currency} title={title + ' evidence balances'} />
         {value.Findings.length > 0 && <Table data={value.Findings.map((finding, index) => ({ ...finding, id: index + 1 }))} columns={[asLabel('Kind', 'Finding'), { key: 'EvidenceID', title: 'Evidence' }]} caption={title + ' findings'} />}</div>)}</div>
     </section>}
   </div>;
