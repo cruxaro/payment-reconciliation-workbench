@@ -3,8 +3,6 @@ package reconciliation
 import (
 	"math/big"
 	"sort"
-
-	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
 )
 
 type sided struct {

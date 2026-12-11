@@ -329,7 +329,7 @@ func (e *engine) pairs(left, right []Item, normalized bool) {
 			e.match([]Item{c.left}, c.good, trace)
 			continue
 		}
-		if len(c.good) > 0 || normalized {
+		if len(c.good) > 0 {
 			trace.Ambiguous = true
 			e.find("ambiguous_candidate", c.left, trace)
 			for _, other := range append(c.good, c.bad...) {

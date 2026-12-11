@@ -1,0 +1,217 @@
+package audit
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"sort"
+)
+
+const MaxBundle = 80 << 20
+
+type manifest struct {
+	Version    int
+	Checkpoint Checkpoint
+	SHA256     map[string]string
+}
+type snapshotModel struct {
+	Period  int64 `json:"period"`
+	Cutoff  int64 `json:"cutoff"`
+	Matches []struct {
+		ID int64 `json:"id"`
+	} `json:"matches"`
+	Evidence []struct {
+		ID int64 `json:"id"`
+	} `json:"evidence"`
+	Allocations []struct {
+		Match    int64  `json:"match_id"`
+		Evidence int64  `json:"evidence_id"`
+		Side     string `json:"side"`
+		Units    string `json:"units"`
+	} `json:"allocations"`
+}
+
+func digest(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
+
+func DigestJSON(raw []byte) (string, error) {
+	var decoded any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&decoded); err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(decoded)
+	if err != nil {
+		return "", err
+	}
+	return digest(encoded), nil
+}
+
+func Export(output io.Writer, snapshot []byte, events []Event, head Checkpoint) error {
+	if err := Verify(events, head); err != nil {
+		return err
+	}
+	model, err := checkSnapshot(snapshot, events)
+	if err != nil {
+		return err
+	}
+	chain, err := json.Marshal(events)
+	if err != nil {
+		return err
+	}
+	data := map[string][]byte{"snapshot.json": snapshot, "audit.json": chain,
+		"close-report.txt": []byte(fmt.Sprintf("Payment Reconciliation Workbench\nClose period %d\nEvidence cutoff %d\nAudit checkpoint %s\n", model.Period, model.Cutoff, head.Hash))}
+	m := manifest{Version: 1, Checkpoint: head, SHA256: map[string]string{}}
+	for name, body := range data {
+		m.SHA256[name] = digest(body)
+	}
+	data["manifest.json"], err = json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	writer := zip.NewWriter(output)
+	names := make([]string, 0, len(data))
+	for name := range data {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		file, err := writer.Create(name)
+		if err != nil {
+			return err
+		}
+		if _, err := file.Write(data[name]); err != nil {
+			return err
+		}
+	}
+	return writer.Close()
+}
+
+func VerifyBundle(reader io.ReaderAt, size int64, external string) (Checkpoint, error) {
+	var m manifest
+	if size <= 0 || size > MaxBundle {
+		return m.Checkpoint, errors.New("bundle size exceeds the supported limit")
+	}
+	z, err := zip.NewReader(reader, size)
+	if err != nil {
+		return m.Checkpoint, err
+	}
+	permitted := map[string]bool{"manifest.json": true, "audit.json": true, "snapshot.json": true, "close-report.txt": true}
+	if len(z.File) != len(permitted) {
+		return m.Checkpoint, errors.New("bundle file count differs from the manifest format")
+	}
+	files := map[string][]byte{}
+	remaining := int64(MaxBundle)
+	for _, entry := range z.File {
+		if !permitted[entry.Name] {
+			return m.Checkpoint, errors.New("unknown or duplicate file")
+		}
+		delete(permitted, entry.Name)
+		if entry.UncompressedSize64 > uint64(remaining) {
+			return m.Checkpoint, errors.New("expanded bundle exceeds the supported limit")
+		}
+		file, err := entry.Open()
+		if err != nil {
+			return m.Checkpoint, err
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(file, remaining+1))
+		file.Close()
+		if readErr != nil {
+			return m.Checkpoint, readErr
+		}
+		remaining -= int64(len(raw))
+		if remaining < 0 {
+			return m.Checkpoint, errors.New("expanded bundle exceeds the supported limit")
+		}
+		files[entry.Name] = raw
+	}
+	if err := json.Unmarshal(files["manifest.json"], &m); err != nil {
+		return m.Checkpoint, err
+	}
+	if m.Version != 1 || len(m.SHA256) != 3 {
+		return m.Checkpoint, errors.New("unsupported manifest")
+	}
+	if external != "" && external != m.Checkpoint.Hash {
+		return m.Checkpoint, errors.New("external checkpoint does not match")
+	}
+	for _, name := range []string{"audit.json", "snapshot.json", "close-report.txt"} {
+		if m.SHA256[name] != digest(files[name]) {
+			return m.Checkpoint, fmt.Errorf("checksum mismatch for %s", name)
+		}
+	}
+	var events []Event
+	if err := json.Unmarshal(files["audit.json"], &events); err != nil {
+		return m.Checkpoint, err
+	}
+	if err := Verify(events, m.Checkpoint); err != nil {
+		return m.Checkpoint, err
+	}
+	_, err = checkSnapshot(files["snapshot.json"], events)
+	return m.Checkpoint, err
+}
+
+func checkSnapshot(raw []byte, events []Event) (snapshotModel, error) {
+	var s snapshotModel
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return s, err
+	}
+	if len(events) == 0 {
+		return s, errors.New("missing close audit record")
+	}
+	last := events[len(events)-1]
+	var detail struct {
+		Period int64
+		Cutoff int64
+		Digest string `json:"snapshot_sha256"`
+	}
+	if last.Action != "period.closed" || json.Unmarshal(last.Payload, &detail) != nil || detail.Period != s.Period || detail.Cutoff != s.Cutoff || last.Sequence != s.Cutoff+1 {
+		return s, errors.New("snapshot is disconnected from the close decision")
+	}
+	hash, err := DigestJSON(raw)
+	if err != nil || hash != detail.Digest {
+		return s, errors.New("snapshot digest differs from close decision")
+	}
+	evidence := make(map[int64]bool)
+	for _, row := range s.Evidence {
+		evidence[row.ID] = true
+	}
+	type sum struct {
+		left, right *big.Int
+		seen        map[int64]bool
+	}
+	matches := make(map[int64]sum)
+	for _, match := range s.Matches {
+		matches[match.ID] = sum{new(big.Int), new(big.Int), map[int64]bool{}}
+	}
+	for _, leg := range s.Allocations {
+		m, ok := matches[leg.Match]
+		if !ok || !evidence[leg.Evidence] || m.seen[leg.Evidence] {
+			return s, errors.New("allocation does not identify unique matching evidence")
+		}
+		m.seen[leg.Evidence] = true
+		units, ok := new(big.Int).SetString(leg.Units, 10)
+		if !ok || units.Sign() == 0 || !units.IsInt64() {
+			return s, errors.New("invalid allocation amount")
+		}
+		switch leg.Side {
+		case "left":
+			m.left.Add(m.left, units)
+		case "right":
+			m.right.Add(m.right, units)
+		default:
+			return s, errors.New("invalid allocation side")
+		}
+	}
+	for _, m := range matches {
+		if len(m.seen) < 2 || m.left.Cmp(m.right) != 0 {
+			return s, errors.New("unbalanced match")
+		}
+	}
+	return s, nil
+}
