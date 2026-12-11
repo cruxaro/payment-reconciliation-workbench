@@ -11,16 +11,19 @@ const credentials = (name: string) => ({
 const reports = {
   activity: 'balance_transaction_id,source_id,charge_id,reporting_category,currency,gross,fee,net,created_utc,available_on_utc,automatic_payout_id\n' +
     'txn_oc_1,ch_oc_1,,charge,USD,100.00,3.20,96.80,2026-01-04,2026-01-06,po_oc_1\n' +
+    'txn_oc_refund,re_oc_1,ch_oc_1,refund,USD,-25.00,0.00,-25.00,2026-01-05,2026-01-06,po_oc_1\n' +
     'txn_oc_2,ch_oc_2,,charge,USD,200.00,6.10,193.90,2026-01-16,2026-01-20,po_oc_2\n',
   payouts: 'payout_id,bank_reference,arrival_date,currency,amount,item_count,control_reference\n' +
-    'po_oc_1,settle_oc_1,2026-01-06,USD,96.80,1,c_oc_1\npo_oc_2,settle_oc_2,2026-01-20,USD,193.90,1,c_oc_2\n',
+    'po_oc_1,settle_oc_1,2026-01-06,USD,71.80,2,c_oc_1\npo_oc_2,settle_oc_2,2026-01-20,USD,193.90,1,c_oc_2\n',
   ledger: 'journal_id,posting_id,account,timestamp,external_reference,amount,currency,side\n' +
     'j_oc_1,posting_oc_1,receivables,2026-01-04,ch_oc_1,100.00,USD,debit\n' +
     'j_oc_1,offset_oc_1,sales,2026-01-04,,100.00,USD,credit\n' +
+    'j_oc_refund,posting_oc_refund,receivables,2026-01-05,re_oc_1,25.00,USD,credit\n' +
+    'j_oc_refund,offset_oc_refund,returns,2026-01-05,,25.00,USD,debit\n' +
     'j_oc_2,posting_oc_2,receivables,2026-01-16,ch_oc_2,200.00,USD,debit\n' +
     'j_oc_2,offset_oc_2,sales,2026-01-16,,200.00,USD,credit\n',
   bank: 'transaction_id,reference,posting_date,value_date,amount,currency\n' +
-    'deposit_oc_1,settle_oc_1,2026-01-06,2026-01-06,96.80,USD\n',
+    'deposit_oc_1,settle_oc_1,2026-01-07,2026-01-06,71.80,USD\n',
 };
 
 const admin = credentials('finance.admin');
@@ -149,7 +152,9 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await nav(page, 'Settlements');
   await page.getByRole('button', { name: 'po_oc_1', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Payout composition' })).toBeVisible();
+  await expect(page.getByText('−25.00 USD', { exact: true })).toBeVisible();
   await expect(page.getByRole('table', { name: 'Bank allocations' })).toContainText('settle_oc_1');
+  await expect(page.getByRole('table', { name: 'Bank allocations' })).toContainText('71.80 USD');
   await record(page, 'settlement-inspector', 'Payment Reconciliation Workbench');
 
   await nav(page, 'Exception queue');
@@ -232,8 +237,11 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await nav(page, 'Import workbench');
   await upload(page, 'bank_csv', 'Operations bank', 'late-bank.csv',
     'transaction_id,reference,posting_date,value_date,amount,currency\nlate_bd_1,unexplained,2026-01-08,2026-01-08,4.00,USD\n');
+  await upload(page, 'stripe_balance', 'Northline Stripe', 'late-payout.csv',
+    'balance_transaction_id,source_id,reporting_category,currency,gross,fee,net,created_utc\n' +
+    'txn_late_status,po_oc_1,payout_failure,USD,71.80,0.00,71.80,2026-02-09\n');
   await nav(page, 'Exception queue');
-  await expect(page.getByRole('button', { name: 'Late arriving evidence' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Late arriving evidence' })).toHaveCount(2);
   const repeatDownload = approval.waitForEvent('download');
   await approval.getByRole('link', { name: 'Export evidence bundle' }).click();
   const again = info.outputPath('close-evidence-after-late-import.zip');

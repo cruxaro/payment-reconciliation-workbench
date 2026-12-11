@@ -73,6 +73,38 @@ func TestPayoutTotalDoesNotAttestCoverage(t *testing.T) {
 	}
 }
 
+func TestPayoutLifecycleReview(t *testing.T) {
+	payout := evidence(1, 1, 100, "payout_initiated", "settlement")
+	payout.Evidence.Payout = "po_a"
+	payout.Remaining = 0 // The processor's status changed after this was matched.
+	failure := evidence(2, 1, 100, "payout_failed", "po_a")
+	failure.Evidence.Payout = "po_a"
+	failure.Evidence.Effective = instant.AddDate(0, 1, 0)
+	unlinked := evidence(3, 1, 80, "payout_initiated", "other")
+	bank := evidence(4, 2, 80, "bank_credit", "other")
+	quarantined := evidence(5, 1, 100, "payout_reversed", "po_a")
+	quarantined.Evidence.Payout = "po_a"
+	quarantined.Evidence.Sequence = 10
+	quarantined.Evidence.Quarantined = true
+	unidentified := evidence(6, 1, 60, "payout_failed", "")
+	values := []Item{payout, failure, unlinked, bank, quarantined, unidentified}
+	result := Run(t.Context(), relation, rules, values, instant, instant.AddDate(0, 0, 1))
+	if len(result.Matches) != 1 || len(result.Findings) != 2 {
+		t.Fatalf("unexpected lifecycle decisions: %+v", result)
+	}
+	first := result.Findings[0]
+	if first.EvidenceID != 1 || first.Kind != "payout_failed" || !slices.Equal(first.Trace.ControlIDs, []int64{2}) {
+		t.Fatalf("expected the previously matched payout to be linked to its failure: %+v", first)
+	}
+	if next := result.Findings[1]; next.EvidenceID != 6 || next.Trace.LeftAmount != "60" {
+		t.Fatalf("expected the unlinked status to retain its independent amount: %+v", next)
+	}
+	slices.Reverse(values)
+	if again := Run(t.Context(), relation, rules, values, instant, instant.AddDate(0, 0, 1)); !reflect.DeepEqual(result, again) {
+		t.Fatalf("lifecycle decisions changed under input reordering: %+v", again)
+	}
+}
+
 func TestSubsetEnumerationAgreesWithOracle(t *testing.T) {
 	rng := rand.New(rand.NewPCG(42, 17))
 	for trial := 0; trial < 500; trial++ {

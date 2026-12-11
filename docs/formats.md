@@ -23,6 +23,8 @@ txn_sample,ch_sample,,charge,USD,100.00,3.20,96.80,2026-01-04,2026-01-06,po_samp
 
 Manual and instant payouts can have bank allocations. The workbench needs first-party item attribution and independent control evidence before it can confirm payout composition.
 
+For a balance row classified as a payout failure or reversal, supply the original payout identifier as `source_id`. The workbench uses that identifier to connect the status to earlier payout evidence in the same account and currency.
+
 ## Payout control
 
 Use this normalized export when the processor transaction file does not have an authoritative payout movement with all necessary control fields. Use independently obtained counts and a reference to their source. Avoid also importing the same payout debit for this account as a separate authoritative movement because two payout records for the same batch are reviewed for ambiguity.

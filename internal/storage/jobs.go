@@ -140,15 +140,24 @@ func (s *Store) Compare(ctx context.Context, input RunInput) (map[string]any, er
 
 func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relationship, rule domain.Rule) ([]reconciliation.Item, error) {
 	expand := time.Duration(rule.WindowDays) * 24 * time.Hour
-	rows, err := q.Query(ctx, `WITH scope AS (
-  SELECT id,body,account_id,import_id,ingested,audit_seq FROM evidence e
+	rows, err := q.Query(ctx, `WITH windowed AS MATERIALIZED (
+	  SELECT id,account_id,payout FROM evidence e
   WHERE e.account_id IN($1,$2) AND e.currency=$3 AND e.audit_seq<=$4 AND
    (e.effective >= $5 AND e.effective < $6 OR
     (e.payout<>'' AND e.account_id=$7 AND EXISTS (
       SELECT 1 FROM evidence p WHERE p.account_id=e.account_id AND p.currency=e.currency AND p.payout=e.payout AND p.audit_seq<=$4
-       AND p.effective >= $5 AND p.effective < $6 AND p.category='payout_initiated'))))
+       AND p.effective >= $5 AND p.effective < $6 AND p.category='payout_initiated')))),
+ payout_keys AS (SELECT DISTINCT account_id,payout FROM windowed WHERE payout<>''),
+ scope AS (
+  SELECT id FROM windowed
+  UNION ALL
+  SELECT f.id
+  FROM payout_keys k JOIN evidence f ON f.account_id=k.account_id AND f.payout=k.payout AND f.currency=$3
+  WHERE f.payout<>'' AND f.audit_seq<=$4 AND NOT f.quarantined AND f.category IN ('payout_failed','payout_reversed')
+    AND NOT EXISTS (SELECT 1 FROM windowed w WHERE w.id=f.id)
+ )
  SELECT e.id,e.body,e.account_id,e.import_id,e.ingested,e.audit_seq,COALESCE(a.used,0)::bigint
- FROM scope e LEFT JOIN LATERAL (
+ FROM scope JOIN evidence e USING(id) LEFT JOIN LATERAL (
    SELECT sum(l.units) used FROM allocation l JOIN match_group m ON m.id=l.match_id
    WHERE l.evidence_id=e.id AND m.audit_seq<=$4 AND l.relationship_id IN(SELECT id FROM relationship WHERE kind=$8)
     AND NOT EXISTS (SELECT 1 FROM match_reversal r WHERE r.match_id=m.id AND r.audit_seq<=$4)

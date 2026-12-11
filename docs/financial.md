@@ -22,6 +22,8 @@ All authority-changing application transactions share a short writer lock for se
 
 A close needs evidence, a covering run at a current cutoff, and no open findings in the period's evidence scope. Closed snapshots preserve their original evidence when new reports arrive. Resetting a close requires an approved reopening request. The ZIP includes the audit checkpoint, snapshot, report, and SHA-256 manifest. The CLI checks file identities, digests, the audit chain, the snapshot commitment, and signed allocation conservation. Retain the checkpoint outside the database if you need to detect rewriting by a database administrator.
 
+A recognized payout failure or reversal is linked by processor account, currency, and payout identifier. A run considers terminal records known at its cutoff, including records dated beyond the matching window. The record raises a review finding on eligible in-period evidence, including allocations already in place. A later terminal record makes earlier runs stale for open periods. A terminal record linked to a closed period appears as late evidence while the original snapshot and its allocations remain available for audit.
+
 ## Known limitations
 
 - Bank statement opening and closing balances and a business-day calendar are unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.

@@ -100,8 +100,11 @@ func createFixture(t testing.TB, s *Store) (domain.Relationship, int64, int64) {
 				return err
 			}
 			row := domain.Evidence{Format: "fixture", Row: 1, AccountID: int64(i), Category: cat, Net: 100, Gross: 100, Currency: "USD", Reference: "ref_a", Effective: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)}
+			if i == 1 {
+				row.Payout = "po_fixture"
+			}
 			err = tx.QueryRow(ctx, `INSERT INTO evidence(account_id,import_id,audit_seq,row_number,source_namespace,source_id,reference,related,payout,currency,category,effective,gross,net,quarantined,fingerprint,body)
-    VALUES($1,$2,$3,1,'fixture','fixture_a','ref_a','','','USD',$4,$5,100,100,false,$6,$7) RETURNING id`, i, id, seq, cat, row.Effective, digest, row).Scan(target)
+    VALUES($1,$2,$3,1,'fixture','fixture_a','ref_a','',$8,'USD',$4,$5,100,100,false,$6,$7) RETURNING id`, i, id, seq, cat, row.Effective, digest, row, row.Payout).Scan(target)
 			if err != nil {
 				return err
 			}
@@ -207,6 +210,74 @@ func TestPostgresStaleLeaseCannotCommit(t *testing.T) {
 	var count int
 	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM match_group`).Scan(&count); err != nil || count != 1 {
 		t.Fatal(count, err)
+	}
+}
+
+func TestPostgresPayoutFailureOutsideRunWindow(t *testing.T) {
+	s := openTest(t)
+	rel, left, _ := createFixture(t, s)
+	ctx := t.Context()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	input := RunInput{RelationshipID: rel.ID, From: from, To: from.AddDate(0, 0, 10)}
+	run := func() Job {
+		t.Helper()
+		if err := s.Write(ctx, func(tx pgx.Tx) error { _, err := Queue(ctx, tx, 1, input); return err }); err != nil {
+			t.Fatal(err)
+		}
+		job, err := s.Claim(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.execute(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+		return job
+	}
+	first := run()
+	var period int64
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		var err error
+		period, err = NewPeriod(ctx, tx, 1, input)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		state, _, err := CheckPeriod(ctx, s.DB, period)
+		if err != nil || strings.Join(state.Blockers, "; ") != want {
+			t.Fatalf("blockers %v, error %v, want %q", state.Blockers, err, want)
+		}
+	}
+	check("")
+	var items []domain.Evidence
+	report, err := ingestion.Parse(strings.NewReader("balance_transaction_id,source_id,reporting_category,currency,gross,fee,net,created_utc\n"+
+		"txn_failure,po_fixture,payout_failure,USD,1.00,0.00,1.00,2026-02-15\n"), ingestion.Profile{Format: "stripe_balance"}, 25,
+		func(item domain.Evidence) error { items = append(items, item); return nil })
+	if err != nil || report.Accepted != 1 {
+		t.Fatal(report, err)
+	}
+	if err := s.Stage(ctx, "failure", 1, 1, "stripe_balance", report, items); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(ctx, func(tx pgx.Tx) error { _, err := Confirm(ctx, tx, 1, "failure"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	check("A completed reconciliation run must cover current evidence for the period")
+	historical := input
+	historical.Cutoff = first.Cutoff
+	replay, err := s.Simulate(ctx, historical)
+	if err != nil || len(replay.Matches) != 1 || len(replay.Findings) != 0 {
+		t.Fatal(replay, err)
+	}
+	second := run()
+	check("1 relationship exceptions remain open")
+	var kind string
+	var evidence int64
+	var trace domain.Trace
+	err = s.DB.QueryRow(ctx, `SELECT kind,evidence_id,detail FROM run_finding WHERE job_id=$1`, second.ID).Scan(&kind, &evidence, &trace)
+	if err != nil || kind != "payout_failed" || evidence != left || len(trace.ControlIDs) != 1 {
+		t.Fatal(kind, evidence, trace, err)
 	}
 }
 

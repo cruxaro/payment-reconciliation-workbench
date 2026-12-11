@@ -68,15 +68,18 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 		return e.result
 	}
 	left, right := make([]Item, 0), make([]Item, 0)
-	invalidPayout := make(map[string]bool)
+	terminalPayout := make(map[string]domain.Evidence)
 	omittedPayout := make(map[string]bool)
 	for _, item := range input {
 		row := item.Evidence
 		if row.Currency != relationship.Currency {
 			continue
 		}
-		if row.Category == "payout_failed" || row.Category == "payout_reversed" {
-			invalidPayout[payoutKey(row)] = true
+		if !row.Quarantined && row.Payout != "" && isTerminalPayout(row.Category) {
+			key := payoutKey(row)
+			if prior := terminalPayout[key]; row.Sequence > prior.Sequence || (row.Sequence == prior.Sequence && row.ID > prior.ID) {
+				terminalPayout[key] = row
+			}
 		}
 		if row.Quarantined && row.Payout != "" {
 			omittedPayout[payoutKey(row)] = true
@@ -98,8 +101,18 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			((relationship.LedgerScope == "" && row.Reference == "") || (relationship.LedgerScope != "" && row.LedgerAccount != relationship.LedgerScope)) {
 			continue
 		}
+		if !row.Quarantined && isTerminalPayout(row.Category) {
+			// Lifecycle evidence can arrive on its own, before the original report.
+			item.Remaining = row.Net
+			e.find(row.Category, item, e.payoutReview(side, item, row))
+			continue
+		}
 		_, eligible := Capacity(relationship.Kind, side, row)
-		if !eligible || item.Remaining == 0 || invalidPayout[payoutKey(row)] {
+		if terminal, found := terminalPayout[payoutKey(row)]; eligible && found {
+			e.find(terminal.Category, item, e.payoutReview(side, item, terminal))
+			continue
+		}
+		if !eligible || item.Remaining == 0 {
 			continue
 		}
 		if side == "left" {
@@ -119,6 +132,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 	}
 	order(left)
 	order(right)
+	sort.Slice(e.result.Findings, func(i, j int) bool { return e.result.Findings[i].EvidenceID < e.result.Findings[j].EvidenceID })
 	if relationship.Kind == domain.ActivityPayout {
 		e.rollup(left, right, omittedPayout)
 	} else {
@@ -152,6 +166,24 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 func payoutKey(row domain.Evidence) string {
 	return strconv.FormatInt(row.AccountID, 10) + ":" + row.Payout
 }
+
+func isTerminalPayout(category string) bool {
+	return category == "payout_failed" || category == "payout_reversed"
+}
+
+func (e *engine) payoutReview(side string, item Item, terminal domain.Evidence) domain.Trace {
+	var left, right []Item
+	if side == "left" {
+		left = []Item{item}
+	} else {
+		right = []Item{item}
+	}
+	trace := e.trace("payout_lifecycle", "unresolved", left, right)
+	trace.Predicates = []string{"processor reported a failed or reversed payout", "review any existing allocation"}
+	trace.ControlIDs = []int64{terminal.ID}
+	return trace
+}
+
 func day(t time.Time) int64 { return t.UTC().Truncate(24*time.Hour).Unix() / 86400 }
 
 func (e *engine) inside(item Item) bool {
