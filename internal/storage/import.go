@@ -169,7 +169,8 @@ func Confirm(ctx context.Context, tx pgx.Tx, actor int64, token string) (ImportR
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,import_id,kind,severity,detail)
   SELECT 'late:'||p.id||':'||e.id,p.relationship_id,e.id,$1,'late_arriving_evidence','warning',jsonb_build_object('period_id',p.id)
-  FROM evidence e JOIN relationship r ON e.account_id IN(r.left_id,r.right_id) AND r.currency=e.currency
+  FROM evidence e JOIN relationship r ON e.account_id IN (r.left_id,r.right_id) AND r.currency=e.currency
+   AND (r.kind<>'ledger_activity' OR e.category NOT IN ('payout_failed','payout_reversed'))
   JOIN close_period p ON p.relationship_id=r.id AND p.state='closed'
   AND (e.effective>=p.date_from AND e.effective<p.date_to OR
     (e.payout<>'' AND e.category IN ('payout_failed','payout_reversed') AND NOT e.quarantined AND EXISTS (

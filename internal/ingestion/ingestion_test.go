@@ -22,6 +22,16 @@ func TestBankMappingAndIdenticalLegitimateRecords(t *testing.T) {
 	}
 }
 
+func TestBankFeeCreditsAndDebitsRemainSeparateEvidence(t *testing.T) {
+	input := "transaction_id,posting_date,currency,amount,entry_type\n" +
+		"fee-debit,2026-01-07,USD,-1.10,fee\nfee-credit,2026-01-08,USD,0.10,fee\n"
+	result, err := Parse(strings.NewReader(input), Profile{Format: "bank_csv"}, 2, func(domain.Evidence) error { return nil })
+	if err != nil || result.Accepted != 2 || result.Sample[0].Category != "bank_fee" || result.Sample[1].Category != "bank_fee" ||
+		result.Sample[0].Net != -110 || result.Sample[1].Net != 10 {
+		t.Fatal(result, err)
+	}
+}
+
 func TestStripeUnknownAndInconsistentRows(t *testing.T) {
 	input := "balance_transaction_id,source_id,reporting_category,currency,gross,fee,net,created_utc\n" +
 		"txn_1,ch_1,unknown,USD,12.00,1.00,11.00,2026-01-03\n" +

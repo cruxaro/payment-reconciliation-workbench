@@ -13,7 +13,7 @@ WITH scope AS (
    WHEN r.kind='activity_payout' AND (e.category NOT IN ('payout_initiated','payout_failed','payout_reversed') OR
     (e.category='payout_initiated' AND e.net>0)) THEN e.net
    WHEN r.kind='payout_bank' AND e.account_id=r.left_id AND e.category='payout_initiated' AND e.net>0 THEN e.net
-   WHEN r.kind='payout_bank' AND e.account_id=r.right_id AND e.category IN ('bank_credit','bank_debit') THEN e.net
+   WHEN r.kind='payout_bank' AND e.account_id=r.right_id AND e.category IN ('bank_credit','bank_debit','bank_fee') THEN e.net
    ELSE 0
   END capacity
  FROM relationship r JOIN account ON account.id=r.left_id

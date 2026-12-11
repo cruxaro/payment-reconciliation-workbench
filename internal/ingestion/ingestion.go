@@ -281,7 +281,7 @@ func parseRow(p Profile, loc *time.Location, get func(string) string) (e domain.
 			return e, errors.New("invalid bank amount")
 		}
 		e.Category = bankCategory(e.Net)
-		if get("entry_type") == "fee" && e.Net < 0 {
+		if get("entry_type") == "fee" {
 			e.Category = "bank_fee"
 		}
 	case "payout_control":

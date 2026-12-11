@@ -74,6 +74,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 		return e.result
 	}
 	e.calendar = newCalendar(rule)
+	settlement := relationship.Kind == domain.ActivityPayout || relationship.Kind == domain.PayoutBank
 	left, right := make([]Item, 0), make([]Item, 0)
 	terminalPayout := make(map[string]domain.Evidence)
 	omittedPayout := make(map[string]bool)
@@ -82,7 +83,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 		if row.Currency != relationship.Currency {
 			continue
 		}
-		if !row.Quarantined && row.Payout != "" && isTerminalPayout(row.Category) {
+		if settlement && !row.Quarantined && row.Payout != "" && isTerminalPayout(row.Category) {
 			key := payoutKey(row)
 			if prior := terminalPayout[key]; row.Sequence > prior.Sequence || (row.Sequence == prior.Sequence && row.ID > prior.ID) {
 				terminalPayout[key] = row
@@ -108,10 +109,20 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			((relationship.LedgerScope == "" && row.Reference == "") || (relationship.LedgerScope != "" && row.LedgerAccount != relationship.LedgerScope)) {
 			continue
 		}
-		if !row.Quarantined && isTerminalPayout(row.Category) {
+		if settlement && !row.Quarantined && isTerminalPayout(row.Category) {
 			// Lifecycle evidence can arrive on its own, before the original report.
 			item.Remaining = row.Net
 			e.find(row.Category, item, e.payoutReview(side, item, row))
+			continue
+		}
+		if relationship.Kind == domain.PayoutBank && side == "right" && row.Category == "bank_fee" && !row.Quarantined {
+			if e.inside(item) && row.Net != 0 {
+				item.Remaining = row.Net
+				e.countInScope(side, row.Net, row.Net)
+				trace := e.trace("bank_fee", "unresolved", nil, []Item{item})
+				trace.Predicates = []string{"separately booked bank fee", "requires independent adjustment review"}
+				e.find("bank_fee_unresolved", item, trace)
+			}
 			continue
 		}
 		capacity, eligible := Capacity(relationship.Kind, side, row)

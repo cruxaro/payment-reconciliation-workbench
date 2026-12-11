@@ -150,6 +150,36 @@ func TestPayoutLifecycleReview(t *testing.T) {
 	}
 }
 
+func TestFailedSettlementDoesNotInvalidateLedgerActivity(t *testing.T) {
+	rel := domain.Relationship{LeftID: 2, RightID: 1, Kind: domain.LedgerActivity, Currency: "USD"}
+	posted := evidence(1, 2, 100, "ledger_posting", "charge-a")
+	charge := evidence(2, 1, 100, "charge_captured", "charge-a")
+	failure := evidence(3, 1, 100, "payout_failed", "payout-a")
+	charge.Evidence.Payout, failure.Evidence.Payout = "payout-a", "payout-a"
+	result := Run(t.Context(), rel, rules, []Item{posted, charge, failure}, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || len(result.Findings) != 0 {
+		t.Fatal(result)
+	}
+}
+
+func TestSeparatelyBookedBankFeesRemainUnallocated(t *testing.T) {
+	values := []Item{evidence(1, 1, 100, "payout_initiated", "settlement"),
+		evidence(2, 2, 100, "bank_credit", "settlement"), evidence(3, 2, -10, "bank_fee", "settlement"),
+		evidence(4, 2, 8, "bank_fee", "credit-1")}
+	result := Run(t.Context(), relation, rules, values, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || len(result.Matches[0].Legs) != 2 || len(result.Findings) != 2 {
+		t.Fatal(result)
+	}
+	for i, finding := range result.Findings {
+		if finding.Kind != "bank_fee_unresolved" || finding.EvidenceID != int64(i+3) || finding.Trace.RightAmount != fmt.Sprint(values[i+2].Evidence.Net) {
+			t.Fatal(finding)
+		}
+	}
+	if len(result.Balances) != 3 || result.Balances[1].UnresolvedUnits != "8" || result.Balances[2].UnresolvedUnits != "-10" {
+		t.Fatal(result.Balances)
+	}
+}
+
 func TestRunBalancesKeepUnresolvedAmountsBySign(t *testing.T) {
 	partial := evidence(1, 1, 150, "payout_initiated", "partly-paid")
 	partial.Remaining = 100

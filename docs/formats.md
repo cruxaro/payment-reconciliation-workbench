@@ -43,6 +43,8 @@ bank_a,bank_trace_a,2026-01-06,2026-01-06,96.80,USD
 
 Omit the transaction ID when the source has none. File hashing still prevents a repeated upload of the exact same file. With overlapping re-exports and no reliable stable row identifiers, ordinal provenance preserves individual rows and the operator must investigate possible repeated evidence. Free-text descriptions are excluded from retained evidence. To check opening and closing balances, use a supported camt.053 statement.
 
+Set the optional `entry_type` column to `fee` for a separately booked bank fee debit or credit. These amounts appear in payout-to-bank balances and the exception queue for independent adjustment review. They are excluded from automatic payout allocations.
+
 ## Internal ledger
 
 ```csv

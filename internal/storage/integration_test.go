@@ -283,6 +283,69 @@ func TestPostgresPayoutFailureOutsideRunWindow(t *testing.T) {
 	}
 }
 
+func TestPostgresLedgerMatchesActivityFromFailedPayout(t *testing.T) {
+	s := openTest(t)
+	bankRel, _, _ := createFixture(t, s)
+	ctx := t.Context()
+	var ledgerID, relID int64
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		var err error
+		ledgerID, err = Configure(ctx, tx, 1, "accounts", Configuration{Label: "Ledger", Kind: "ledger", EntityID: 1, SourceRef: "clearing"})
+		if err != nil {
+			return err
+		}
+		relID, err = Configure(ctx, tx, 1, "relationships", Configuration{Label: "Ledger to processor", Kind: domain.LedgerActivity,
+			EntityID: 1, Currency: "USD", LeftID: ledgerID, RightID: bankRel.LeftID})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range []struct {
+		account     int64
+		format, csv string
+	}{
+		{bankRel.LeftID, "stripe_itemized", "balance_transaction_id,source_id,reporting_category,currency,gross,fee,net,created_utc,automatic_payout_id\n" +
+			"txn_charge,ch_fixture,charge,USD,1.00,0.00,1.00,2026-01-02,po_fixture\n" +
+			"txn_failure,po_fixture,payout_failure,USD,1.00,0.00,1.00,2026-01-03,po_fixture\n"},
+		{ledgerID, "ledger_csv", "journal_id,posting_id,account,timestamp,external_reference,amount,currency,side\n" +
+			"journal1,debit1,clearing,2026-01-02,ch_fixture,1.00,USD,debit\n" +
+			"journal1,credit1,sales,2026-01-02,ch_fixture,1.00,USD,credit\n"},
+	} {
+		var items []domain.Evidence
+		report, err := ingestion.Parse(strings.NewReader(fixture.csv), ingestion.Profile{Format: fixture.format}, 10,
+			func(item domain.Evidence) error { items = append(items, item); return nil })
+		if err != nil || report.Accepted != 2 {
+			t.Fatal(report, err)
+		}
+		if err := s.Stage(ctx, fixture.format, 1, fixture.account, fixture.format, report, items); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Write(ctx, func(tx pgx.Tx) error { _, err := Confirm(ctx, tx, 1, fixture.format); return err }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		_, err := Queue(ctx, tx, 1, RunInput{RelationshipID: relID, From: from, To: from.AddDate(0, 0, 8)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.Claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.execute(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	var matched, failed int
+	err = s.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM match_group WHERE job_id=$1),
+ (SELECT count(*) FROM run_finding WHERE job_id=$1 AND kind='payout_failed')`, job.ID).Scan(&matched, &failed)
+	if err != nil || matched != 1 || failed != 0 {
+		t.Fatal(matched, failed, err)
+	}
+}
+
 func TestPostgresCloseRequiresReviewOfUnallocatedEvidence(t *testing.T) {
 	s := openTest(t)
 	rel, left, right := createFixture(t, s)

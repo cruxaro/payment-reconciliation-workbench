@@ -150,7 +150,8 @@ func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relatio
 	to := input.To.Add(-time.Nanosecond).UTC().Truncate(24 * time.Hour).Add(24*time.Hour + expand)
 	rows, err := q.Query(ctx, `WITH windowed AS MATERIALIZED (
 	  SELECT id,account_id,payout FROM evidence e
-  WHERE e.account_id IN($1,$2) AND e.currency=$3 AND e.audit_seq<=$4 AND
+  WHERE e.account_id IN($1,$2) AND e.currency=$3 AND e.audit_seq<=$4
+   AND ($8<>'ledger_activity' OR e.category NOT IN ('payout_failed','payout_reversed')) AND
    (e.effective >= $5 AND e.effective < $6 OR
     (e.payout<>'' AND e.account_id=$7 AND EXISTS (
       SELECT 1 FROM evidence p WHERE p.account_id=e.account_id AND p.currency=e.currency AND p.payout=e.payout AND p.audit_seq<=$4
@@ -161,7 +162,7 @@ func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relatio
   UNION ALL
   SELECT f.id
   FROM payout_keys k JOIN evidence f ON f.account_id=k.account_id AND f.payout=k.payout AND f.currency=$3
-  WHERE f.payout<>'' AND f.audit_seq<=$4 AND NOT f.quarantined AND f.category IN ('payout_failed','payout_reversed')
+  WHERE $8<>'ledger_activity' AND f.payout<>'' AND f.audit_seq<=$4 AND NOT f.quarantined AND f.category IN ('payout_failed','payout_reversed')
     AND NOT EXISTS (SELECT 1 FROM windowed w WHERE w.id=f.id)
  )
  SELECT e.id,e.body,e.account_id,e.import_id,e.ingested,e.audit_seq,COALESCE(a.used,0)::bigint
@@ -331,7 +332,8 @@ func (s *Store) CommitJob(ctx context.Context, job Job, rel domain.Relationship,
 			return err
 		}
 		var changed bool
-		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE account_id IN ($1,$2) AND currency=$3 AND audit_seq>$4)
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM evidence WHERE account_id IN ($1,$2) AND currency=$3 AND audit_seq>$4
+     AND ($5<>'ledger_activity' OR category NOT IN ('payout_failed','payout_reversed')))
     OR EXISTS(SELECT 1 FROM match_group g JOIN relationship r ON r.id=g.relationship_id WHERE r.kind=$5 AND (r.left_id IN($1,$2) OR r.right_id IN($1,$2)) AND g.audit_seq>$4)
     OR EXISTS(SELECT 1 FROM match_reversal v JOIN match_group g ON g.id=v.match_id JOIN relationship r ON r.id=g.relationship_id WHERE r.kind=$5 AND (r.left_id IN($1,$2) OR r.right_id IN($1,$2)) AND v.audit_seq>$4)
     OR EXISTS(SELECT 1 FROM fee_schedule WHERE account_id IN ($1,$2) AND currency=$3 AND audit_seq>$4)`,

@@ -17,10 +17,11 @@ func verifyAudit(events []audit.Event, head audit.Checkpoint) error {
 func collectClose(ctx context.Context, q Queryer, id int64, input RunInput) (json.RawMessage, error) {
 	var result json.RawMessage
 	err := q.QueryRow(ctx, `WITH r AS (SELECT * FROM relationship WHERE id=$1),
-  e AS (SELECT e.* FROM evidence e,r WHERE e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency AND e.effective>=$2 AND e.effective<$3),
+  e AS (SELECT e.* FROM evidence e,r WHERE e.account_id IN(r.left_id,r.right_id) AND e.currency=r.currency AND e.effective>=$2 AND e.effective<$3
+    AND (r.kind<>'ledger_activity' OR e.category NOT IN ('payout_failed','payout_reversed'))),
   g AS (SELECT m.id,m.relationship_id,m.job_id,m.audit_seq,m.trace FROM match_group m WHERE relationship_id=$1 AND EXISTS(SELECT 1 FROM allocation a JOIN e ON e.id=a.evidence_id WHERE a.match_id=m.id)),
   e2 AS (SELECT * FROM evidence f WHERE id IN(SELECT id FROM e) OR id IN(SELECT a.evidence_id FROM allocation a WHERE a.match_id IN(SELECT id FROM g))
-    OR (f.payout<>'' AND f.category IN ('payout_failed','payout_reversed') AND NOT f.quarantined AND EXISTS (
+    OR (EXISTS (SELECT 1 FROM r WHERE r.kind<>'ledger_activity') AND f.payout<>'' AND f.category IN ('payout_failed','payout_reversed') AND NOT f.quarantined AND EXISTS (
       SELECT 1 FROM e WHERE e.account_id=f.account_id AND e.currency=f.currency AND e.payout=f.payout))),
   x AS (SELECT * FROM exception WHERE evidence_id IN (SELECT id FROM e) AND (relationship_id=$1 OR relationship_id IS NULL)),
   p AS (SELECT p.* FROM proposal p WHERE p.relationship_id=$1 OR p.exception_id IN (SELECT id FROM x))
