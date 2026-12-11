@@ -58,6 +58,7 @@ type engine struct {
 	ctx           context.Context
 	relationship  domain.Relationship
 	rule          domain.Rule
+	calendar      settlementCalendar
 	result        Result
 	blocked       map[int64]bool
 	balances      map[balanceGroup]*balanceTotals
@@ -72,6 +73,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 	if !rule.Valid() {
 		return e.result
 	}
+	e.calendar = newCalendar(rule)
 	left, right := make([]Item, 0), make([]Item, 0)
 	terminalPayout := make(map[string]domain.Evidence)
 	omittedPayout := make(map[string]bool)
@@ -161,7 +163,7 @@ func Run(ctx context.Context, relationship domain.Relationship, rule domain.Rule
 			}
 			if !e.blocked[item.Evidence.ID] && e.inside(item) {
 				kind := missing[i]
-				if !before.IsZero() && day(before)-day(item.Evidence.Effective) <= int64(rule.WindowDays) {
+				if !before.IsZero() && e.calendar.ordinal(before)-e.calendar.ordinal(item.Evidence.Effective) <= int64(rule.WindowDays) {
 					kind = "pending_in_settlement_window"
 				}
 				e.find(kind, item, e.trace("unmatched", "unresolved", []Item{item}, nil))
@@ -193,8 +195,6 @@ func (e *engine) payoutReview(side string, item Item, terminal domain.Evidence) 
 	return trace
 }
 
-func day(t time.Time) int64 { return t.UTC().Truncate(24*time.Hour).Unix() / 86400 }
-
 func (e *engine) inside(item Item) bool {
 	t := item.Evidence.Effective
 	return (e.after.IsZero() || !t.Before(e.after)) && (e.before.IsZero() || t.Before(e.before))
@@ -222,7 +222,7 @@ func sum(items []Item) *big.Int {
 func (e *engine) trace(pass, outcome string, left, right []Item) domain.Trace {
 	trace := domain.Trace{
 		RuleID: e.rule.ID, Pass: pass, Outcome: outcome, Provenance: "unresolved",
-		WindowDays: e.rule.WindowDays, Tolerance: "0", LeftAmount: sum(left).String(), RightAmount: sum(right).String(),
+		WindowDays: e.rule.WindowDays, DayBasis: e.calendar.basis(), Tolerance: "0", LeftAmount: sum(left).String(), RightAmount: sum(right).String(),
 		Predicates:  []string{"configured relationship", "same currency", "eligible evidence", "exact signed conservation"},
 		EvidenceIDs: []int64{},
 	}
@@ -232,7 +232,7 @@ func (e *engine) trace(pass, outcome string, left, right []Item) domain.Trace {
 		}
 	}
 	if len(left) == 1 && len(right) == 1 {
-		delta := int(day(right[0].Evidence.Effective) - day(left[0].Evidence.Effective))
+		delta := int(e.calendar.ordinal(right[0].Evidence.Effective) - e.calendar.ordinal(left[0].Evidence.Effective))
 		trace.DateDifferenceDays = &delta
 	}
 	return trace
@@ -391,7 +391,7 @@ func (e *engine) pairs(left, right []Item, normalized bool) {
 }
 
 func (e *engine) near(a, b Item) bool {
-	d := day(b.Evidence.Effective) - day(a.Evidence.Effective)
+	d := e.calendar.ordinal(b.Evidence.Effective) - e.calendar.ordinal(a.Evidence.Effective)
 	return d >= -int64(e.rule.WindowDays) && d <= int64(e.rule.WindowDays)
 }
 

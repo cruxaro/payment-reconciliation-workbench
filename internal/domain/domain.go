@@ -67,11 +67,25 @@ type Rule struct {
 	MaxPool        int
 	MaxSubset      int
 	Budget         int
+	BusinessDays   bool     `json:",omitempty"`
+	Holidays       []string `json:",omitempty"`
 }
 
 func (r Rule) Valid() bool {
-	return r.WindowDays >= 0 && r.WindowDays <= 60 && r.MaxPool >= 2 && r.MaxPool <= 60 &&
-		r.MaxSubset >= 2 && r.MaxSubset <= 8 && r.Budget >= 10 && r.Budget <= 200000
+	if r.WindowDays < 0 || r.WindowDays > 60 || r.MaxPool < 2 || r.MaxPool > 60 ||
+		r.MaxSubset < 2 || r.MaxSubset > 8 || r.Budget < 10 || r.Budget > 200000 ||
+		len(r.Holidays) > 128 || (!r.BusinessDays && len(r.Holidays) > 0) {
+		return false
+	}
+	seen := make(map[string]bool, len(r.Holidays))
+	for _, value := range r.Holidays {
+		date, err := time.Parse(time.DateOnly, value)
+		if err != nil || date.Format(time.DateOnly) != value || date.Weekday() == time.Saturday || date.Weekday() == time.Sunday || seen[value] {
+			return false
+		}
+		seen[value] = true
+	}
+	return true
 }
 
 type Leg struct {
@@ -89,7 +103,8 @@ type Trace struct {
 	LeftAmount         string
 	RightAmount        string
 	WindowDays         int
-	DateDifferenceDays *int `json:",omitempty"`
+	DateDifferenceDays *int   `json:",omitempty"`
+	DayBasis           string `json:",omitempty"`
 	Tolerance          string
 	Candidates         int
 	Rejected           int

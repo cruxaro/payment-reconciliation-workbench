@@ -354,6 +354,49 @@ func TestPostgresRefundAndDisputeFeeVersions(t *testing.T) {
 	}
 }
 
+func TestPostgresBusinessDayRuleLoadsCandidateBeyondCalendarWindow(t *testing.T) {
+	s := openTest(t)
+	relation, _, _ := createFixture(t, s)
+	ctx := t.Context()
+	friday := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	row := domain.Evidence{Category: "bank_credit", Currency: "USD", Format: "bank_csv", Row: 1, Net: 300, Gross: 300,
+		SourceID: "tuesday_credit", Effective: friday.AddDate(0, 0, 4)}
+	report := ingestion.Result{Digest: fmt.Sprintf("%064x", 15), Rows: 1, Accepted: 1}
+	if err := s.Stage(ctx, "weekend", 1, relation.RightID, "bank_csv", report, []domain.Evidence{row}); err != nil {
+		t.Fatal(err)
+	}
+	var ruleID int64
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		if _, err := Confirm(ctx, tx, 1, "weekend"); err != nil {
+			return err
+		}
+		var err error
+		ruleID, err = Configure(ctx, tx, 1, "rules", Configuration{RelationshipID: relation.ID,
+			Rule: &domain.Rule{WindowDays: 1, MaxPool: 60, MaxSubset: 8, Budget: 40000, BusinessDays: true, Holidays: []string{"2026-01-05"}}})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	head, err := Head(ctx, s.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := RunInput{RelationshipID: relation.ID, RuleID: ruleID, From: friday, To: friday.AddDate(0, 0, 1), Cutoff: head.Sequence}
+	rel, rule, err := Resolve(ctx, s.DB, input)
+	if err != nil || !rule.BusinessDays || len(rule.Holidays) != 1 || rule.Holidays[0] != "2026-01-05" {
+		t.Fatal(rule, err)
+	}
+	businessRows, err := snapshot(ctx, s.DB, input, rel, rule)
+	if err != nil || len(businessRows) != 3 || businessRows[2].Evidence.SourceID != row.SourceID {
+		t.Fatal(businessRows, err)
+	}
+	rule.BusinessDays, rule.Holidays = false, nil
+	calendarRows, err := snapshot(ctx, s.DB, input, rel, rule)
+	if err != nil || len(calendarRows) != 2 {
+		t.Fatal(calendarRows, err)
+	}
+}
+
 func TestPostgresImportIdentityAndApproval(t *testing.T) {
 	s := openTest(t)
 	_, _, _ = createFixture(t, s)

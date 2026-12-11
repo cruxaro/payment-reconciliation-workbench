@@ -12,6 +12,8 @@ Imports retain a digest, source scope, identifiers, original financial category,
 
 Each relationship pins a legal entity, two source sides, and a currency. Separate capacities account for the same evidence at different stages. The database shares capacity across eligible account pairs at the same stage. Ledger-to-activity uses gross amounts for the supported payment-level events. Processor activity uses net amounts when compared with payout control evidence. The payout-to-bank relationship uses expected payout cash direction.
 
+Date windows use UTC calendar days by default. An immutable rule version can count business days and exclude up to 128 weekday holidays supplied by the operator. The distance from one date to a later date counts business days after the first date, including the later date when it is open. For example, Friday to the following Tuesday spans one business day when Monday is a holiday. The matching trace records the day basis. Choose the dates for your settlement service. [Federal Reserve clearing-day guidance](https://www.federalreserve.gov/aboutthefed/chapter-6-reporting-requirements.htm)
+
 The engine evaluates exact references, normalized references within a date window, source-attributed payout rollups, and bounded signed subset search. A reference pass can block ambiguous candidates. A subset component has limits on candidate count, total legs, retained subsets, and deterministic operations. Lookups use exact aggregates and do not assume signed values are ordered by amount. Overlapping candidates and incomplete searches are recorded as findings. Solver traces record the pass, rule, predicates, signed sums, window, solver work, ambiguity, and provenance.
 
 Completed runs and replays report evidence balances for eligible, in-period records. Each side and sign has its own row so a debit and a credit cannot hide each other's unresolved amounts. The signed source total equals allocations already present in the stage at the audit cutoff, plus allocations made by the run, plus unresolved units. A match can include supporting evidence dated outside the report range. Those legs are included in the match trace. Quarantined records appear in the source exception queue.
@@ -30,7 +32,7 @@ A recognized payout failure or reversal is linked by processor account, currency
 
 ## Known limitations
 
-- Opening and closing booked balances are checked for supported full camt.053 statements. CSV controls, cross-statement continuity, and a business-day calendar remain unavailable. Date windows use UTC calendar days. Close verification does not certify external report coverage.
+- Opening and closing booked balances are checked for supported full camt.053 statements. CSV controls and cross-statement continuity remain unavailable. Settlement cutoffs and holiday retrieval are outside the calendar model. Close verification does not certify external report coverage.
 - Fee schedules cover the normalized categories and amount bases described above. Tiered schedules and dedicated payment lifecycle progression remain unavailable. FX reconciliation is outside the supported automatic scope.
 - Exception history includes investigation notes and immutable run findings. There is no complete projection-rebuild tool, supersession workflow for source corrections, or approval threshold configuration.
 - Replay compares baseline and alternative findings at a shared cutoff. It does not yet produce a fully materialized historical workspace, a per-item comparison report, or a complete restatement and carry-forward workflow.

@@ -62,8 +62,9 @@ func Configure(ctx context.Context, tx pgx.Tx, actor int64, kind string, in Conf
 			return 0, domain.ErrInvalid
 		}
 		rule := in.Rule
-		err = tx.QueryRow(ctx, `INSERT INTO rule(relationship_id,window_days,max_pool,max_subset,budget) VALUES($1,$2,$3,$4,$5) RETURNING id`,
-			in.RelationshipID, rule.WindowDays, rule.MaxPool, rule.MaxSubset, rule.Budget).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO rule(relationship_id,window_days,max_pool,max_subset,budget,business_days,holidays)
+ VALUES($1,$2,$3,$4,$5,$6,coalesce($7::text[],'{}')) RETURNING id`,
+			in.RelationshipID, rule.WindowDays, rule.MaxPool, rule.MaxSubset, rule.Budget, rule.BusinessDays, rule.Holidays).Scan(&id)
 	case "fee-schedules":
 		if in.Fee == nil || in.Fee.Validate() != nil || in.Effective.IsZero() || !feeCategory(in.Category) ||
 			(in.Category == "dispute_fee" && in.Fee.Numerator != 0) {

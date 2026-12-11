@@ -63,8 +63,9 @@ func Resolve(ctx context.Context, q Queryer, input RunInput) (domain.Relationshi
 	if err != nil {
 		return rel, rule, err
 	}
-	err = q.QueryRow(ctx, `SELECT id,relationship_id,window_days,max_pool,max_subset,budget FROM rule WHERE relationship_id=$1 AND ($2::bigint=0 OR id=$2) ORDER BY id DESC LIMIT 1`, rel.ID, input.RuleID).
-		Scan(&rule.ID, &rule.RelationshipID, &rule.WindowDays, &rule.MaxPool, &rule.MaxSubset, &rule.Budget)
+	err = q.QueryRow(ctx, `SELECT id,relationship_id,window_days,max_pool,max_subset,budget,business_days,holidays FROM rule
+ WHERE relationship_id=$1 AND ($2::bigint=0 OR id=$2) ORDER BY id DESC LIMIT 1`, rel.ID, input.RuleID).
+		Scan(&rule.ID, &rule.RelationshipID, &rule.WindowDays, &rule.MaxPool, &rule.MaxSubset, &rule.Budget, &rule.BusinessDays, &rule.Holidays)
 	if err == nil && input.Alternative != nil {
 		alt := *input.Alternative
 		if !alt.Valid() {
@@ -144,7 +145,9 @@ func (s *Store) Compare(ctx context.Context, input RunInput) (map[string]any, er
 }
 
 func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relationship, rule domain.Rule) ([]reconciliation.Item, error) {
-	expand := time.Duration(rule.WindowDays) * 24 * time.Hour
+	expand := reconciliation.SearchWindow(rule)
+	from := input.From.UTC().Truncate(24 * time.Hour).Add(-expand)
+	to := input.To.Add(-time.Nanosecond).UTC().Truncate(24 * time.Hour).Add(24*time.Hour + expand)
 	rows, err := q.Query(ctx, `WITH windowed AS MATERIALIZED (
 	  SELECT id,account_id,payout FROM evidence e
   WHERE e.account_id IN($1,$2) AND e.currency=$3 AND e.audit_seq<=$4 AND
@@ -166,7 +169,7 @@ func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relatio
    SELECT sum(l.units) used FROM allocation l JOIN match_group m ON m.id=l.match_id
    WHERE l.evidence_id=e.id AND m.audit_seq<=$4 AND l.relationship_id IN(SELECT id FROM relationship WHERE kind=$8)
     AND NOT EXISTS (SELECT 1 FROM match_reversal r WHERE r.match_id=m.id AND r.audit_seq<=$4)
- ) a ON true ORDER BY e.id LIMIT 200001`, rel.LeftID, rel.RightID, rel.Currency, input.Cutoff, input.From.Add(-expand), input.To.Add(expand),
+ ) a ON true ORDER BY e.id LIMIT 200001`, rel.LeftID, rel.RightID, rel.Currency, input.Cutoff, from, to,
 		rel.LeftID, rel.Kind)
 	if err != nil {
 		return nil, err

@@ -130,6 +130,58 @@ func TestRunBalancesKeepUnresolvedAmountsBySign(t *testing.T) {
 	}
 }
 
+func TestBusinessDayWindowCrossesWeekendAndHoliday(t *testing.T) {
+	friday := time.Date(2026, 2, 13, 12, 0, 0, 0, time.UTC)
+	payout := evidence(1, 1, 100, "payout_initiated", "weekend")
+	payout.Evidence.Effective = friday
+	bank := evidence(2, 2, 100, "bank_credit", "weekend")
+	bank.Evidence.Effective = friday.AddDate(0, 0, 4)
+	calendarRule := rules
+	calendarRule.WindowDays = 1
+	input := []Item{payout, bank}
+	if result := Run(t.Context(), relation, calendarRule, input, time.Time{}, time.Time{}); len(result.Matches) != 0 {
+		t.Fatal(result)
+	}
+	calendarRule.BusinessDays = true
+	if result := Run(t.Context(), relation, calendarRule, input, time.Time{}, time.Time{}); len(result.Matches) != 0 {
+		t.Fatal(result)
+	}
+	calendarRule.Holidays = []string{"2026-02-16"}
+	result := Run(t.Context(), relation, calendarRule, input, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || len(result.Findings) != 0 {
+		t.Fatal(result)
+	}
+	trace := result.Matches[0].Trace
+	if trace.DayBasis != "business_days" || trace.DateDifferenceDays == nil || *trace.DateDifferenceDays != 1 {
+		t.Fatal(trace)
+	}
+}
+
+func TestBusinessCalendarAgainstDailyCount(t *testing.T) {
+	calendarRule := rules
+	calendarRule.BusinessDays = true
+	calendarRule.Holidays = []string{"1970-01-05", "1969-12-30"}
+	calendar := newCalendar(calendarRule)
+	epoch := time.Unix(0, 0).UTC()
+	for i := -14; i < 14; i++ {
+		start := epoch.AddDate(0, 0, i)
+		want := int64(0)
+		for j := 1; j <= 21; j++ {
+			end := start.AddDate(0, 0, j)
+			if end.Weekday() != time.Saturday && end.Weekday() != time.Sunday && !slices.Contains(calendarRule.Holidays, end.Format(time.DateOnly)) {
+				want++
+			}
+			if got := calendar.ordinal(end) - calendar.ordinal(start); got != want {
+				t.Fatalf("%s to %s: got %d want %d", start, end, got, want)
+			}
+			calendarRule.WindowDays = int(want)
+			if end.Sub(start) > SearchWindow(calendarRule) {
+				t.Fatalf("search window excluded %s to %s", start, end)
+			}
+		}
+	}
+}
+
 func TestSubsetEnumerationAgreesWithOracle(t *testing.T) {
 	rng := rand.New(rand.NewPCG(42, 17))
 	for trial := 0; trial < 500; trial++ {

@@ -256,6 +256,8 @@ type Rule struct {
 	MaxSubset      int32
 	Budget         int32
 	CreatedAt      pgtype.Timestamptz
+	BusinessDays   bool
+	Holidays       []string
 }
 
 type RunFinding struct {

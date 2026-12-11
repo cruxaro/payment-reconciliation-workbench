@@ -376,6 +376,12 @@ components:
       required: [WindowDays, MaxPool, MaxSubset, Budget]
       properties:
         WindowDays: {type: integer, minimum: 0, maximum: 60}
+        BusinessDays: {type: boolean, default: false}
+        Holidays:
+          type: array
+          maxItems: 128
+          uniqueItems: true
+          items: {type: string, format: date}
         MaxPool: {type: integer, minimum: 2, maximum: 60}
         MaxSubset: {type: integer, minimum: 2, maximum: 8}
         Budget: {type: integer, minimum: 10, maximum: 200000}

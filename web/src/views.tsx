@@ -314,7 +314,9 @@ const configGroups = [
   { key: 'entities', title: 'Legal entities', columns: [{ key: 'label', title: 'Entity name' }] },
   { key: 'accounts', title: 'Source accounts', columns: [{ key: 'label', title: 'Account name' }, asLabel('kind', 'Source type'), { key: 'entity', title: 'Legal entity' }] },
   { key: 'relationships', title: 'Relationships', columns: [{ key: 'label', title: 'Relationship' }, asLabel('kind', 'Stage'), { key: 'currency', title: 'Currency' }, { key: 'left_account', title: 'Left account' }, { key: 'right_account', title: 'Right account' }] },
-  { key: 'rules', title: 'Rule versions', columns: [idColumn, { key: 'relationship_id', title: 'Relationship' }, { key: 'window_days', title: 'Window (days)' }, { key: 'max_pool', title: 'Pool maximum' }, { key: 'max_subset', title: 'Subset maximum' }, { key: 'budget', title: 'Operations' }] },
+  { key: 'rules', title: 'Rule versions', columns: [idColumn, { key: 'relationship_id', title: 'Relationship' },
+    { key: 'window_days', title: 'Window', render: row => `${text(row.window_days)} ${row.business_days ? 'business days' : 'calendar days'}` },
+    { key: 'max_pool', title: 'Pool maximum' }, { key: 'max_subset', title: 'Subset maximum' }, { key: 'budget', title: 'Operations' }] },
   { key: 'fee-schedules', title: 'Fee schedules', columns: [idColumn, { key: 'account_id', title: 'Account' }, asLabel('category', 'Event type'), { key: 'currency', title: 'Currency' }, dateColumn('effective_from', 'Effective from')] },
   { key: 'mapping-profiles', title: 'Import mappings', columns: [{ key: 'label', title: 'Profile' }, { key: 'account_id', title: 'Account' }, { key: 'options', title: 'Format', render: (row: Row) => text(nested(row.options).Format) }] },
 ];
@@ -387,13 +389,19 @@ function Configuration({ type, save }: { type: string; save: (input: object) => 
   </Form>;
 }
 
-function ruleFrom(data: FormData) { return { WindowDays: number(data, 'WindowDays'), MaxPool: number(data, 'MaxPool'), MaxSubset: number(data, 'MaxSubset'), Budget: number(data, 'Budget') }; }
+function ruleFrom(data: FormData) {
+  return { WindowDays: number(data, 'WindowDays'), MaxPool: number(data, 'MaxPool'), MaxSubset: number(data, 'MaxSubset'), Budget: number(data, 'Budget'),
+    BusinessDays: data.has('BusinessDays'), Holidays: get(data, 'Holidays').split(/[,\s]+/).filter(Boolean) };
+}
 function RuleFields() {
+  const [businessDays, setBusinessDays] = useState(false);
   return <div className="form-grid">
     <Field title="Date window (days)" name="WindowDays" type="number" value={5} min={0} max={60} />
     <Field title="Candidate pool limit" name="MaxPool" type="number" value={60} min={2} max={60} />
     <Field title="Maximum legs per subset" name="MaxSubset" type="number" value={8} min={2} max={8} />
     <Field title="Solver operation budget" name="Budget" type="number" value={40000} min={10} max={200000} />
+    <label className="checkbox"><input type="checkbox" name="BusinessDays" checked={businessDays} onChange={event => setBusinessDays(event.target.checked)} /> Count business days</label>
+    {businessDays && <Field title="Weekday holidays (UTC)" name="Holidays" type="textarea" required={false} note="Enter YYYY-MM-DD dates separated by commas or new lines." />}
   </div>;
 }
 

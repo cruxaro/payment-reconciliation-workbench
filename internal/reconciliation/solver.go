@@ -34,7 +34,7 @@ func (e *engine) combinations(left, right []Item) {
 			return
 		}
 		end := start + 1
-		for end < len(sorted) && day(sorted[end].Evidence.Effective)-day(sorted[end-1].Evidence.Effective) <= int64(e.rule.WindowDays) {
+		for end < len(sorted) && e.near(sorted[end-1].Item, sorted[end].Item) {
 			end++
 		}
 		e.solve(sorted[start:end], false)
