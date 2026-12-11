@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -345,6 +346,13 @@ func ClosePeriod(ctx context.Context, tx pgx.Tx, actor, id int64) (PeriodCheck, 
 	}
 	seq, err := Append(ctx, tx, actor, "period.closed", map[string]any{"period": id, "cutoff": head.Sequence, "snapshot_sha256": digest})
 	if err != nil {
+		return check, err
+	}
+	checkpoint, err := Head(ctx, tx)
+	if err != nil {
+		return check, err
+	}
+	if err := writeEvidenceBundle(ctx, tx, io.Discard, body, checkpoint); err != nil {
 		return check, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO close_snapshot(period_id,cutoff,audit_seq,body) VALUES($1,$2,$3,$4)`, id, head.Sequence, seq, body); err != nil {

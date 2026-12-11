@@ -222,14 +222,16 @@ paths:
   /evidence-bundles/{id}:
     get:
       summary: Download an immutable close evidence bundle by snapshot ID
+      description: Includes the period snapshot and the workspace audit chain through its checkpoint.
       parameters:
         - {$ref: '#/components/parameters/ID'}
       responses:
         '200':
-          description: Close evidence ZIP
+          description: Close evidence ZIP, up to 80 MiB both on disk and after expansion
           content:
             application/zip:
               schema: {type: string, format: binary}
+        '413': {$ref: '#/components/responses/Error'}
   /{resource}:
     parameters:
       - name: resource

@@ -244,12 +244,17 @@ func Head(ctx context.Context, q Queryer) (audit.Checkpoint, error) {
 }
 
 func Events(ctx context.Context, q Queryer, cutoff int64) ([]audit.Event, error) {
+	return readEvents(ctx, q, cutoff, 0)
+}
+
+func readEvents(ctx context.Context, q Queryer, cutoff int64, bundleBudget int) ([]audit.Event, error) {
 	rows, err := q.Query(ctx, `SELECT seq,occurred_at,coalesce(actor,0),action,payload,previous,hash FROM audit_event WHERE seq<=$1 ORDER BY seq`, cutoff)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	result := []audit.Event{}
+	used := 2 // JSON array delimiters
 	for rows.Next() {
 		var event audit.Event
 		var at time.Time
@@ -257,6 +262,19 @@ func Events(ctx context.Context, q Queryer, cutoff int64) ([]audit.Event, error)
 			return nil, err
 		}
 		event.UnixMicro = at.UnixMicro()
+		if bundleBudget > 0 {
+			encoded, err := json.Marshal(event)
+			if err != nil {
+				return nil, err
+			}
+			used += len(encoded)
+			if len(result) != 0 {
+				used++ // separator
+			}
+			if used > bundleBudget {
+				return nil, audit.ErrBundleLimit
+			}
+		}
 		result = append(result, event)
 	}
 	return result, rows.Err()

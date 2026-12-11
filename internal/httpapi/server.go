@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/audit"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/auth"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
 	"github.com/orivstelq/payment-reconciliation-workbench/internal/ingestion"
@@ -167,6 +168,8 @@ func (s *Server) report(w http.ResponseWriter, err error) {
 		failure(w, 404, "not_found", "Record not found")
 	case errors.Is(err, domain.ErrConflict):
 		failure(w, 409, "conflict", err.Error())
+	case errors.Is(err, audit.ErrBundleLimit):
+		failure(w, 413, "bundle_limit", err.Error())
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		failure(w, 408, "expired", "The operation exceeded its processing time")
 	default:

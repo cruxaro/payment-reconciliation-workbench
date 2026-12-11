@@ -270,11 +270,12 @@ function Inspector({ resource, row, user, save }: { resource: string; row: Row; 
           catch (problem) { setError(problem); } finally { setWorking(false); }
         }}>Verify close readiness</button>}
         {approver && row.status === 'prepared' && <button className="button primary" disabled={working} onClick={() => call('periods/' + id + '/close')}>Close period</button>}
-        {Boolean(row.snapshot_id) && <a className="button" href={'/api/v1/evidence-bundles/' + row.snapshot_id}><Download size={15} /> Export evidence bundle</a>}
+        {Boolean(row.snapshot_id) && <a className="button" href={'/api/v1/evidence-bundles/' + row.snapshot_id} aria-describedby={'export-scope-' + id}><Download size={15} /> Export evidence bundle</a>}
         {operators && row.status === 'closed' && <button className="button" onClick={() => setAction('reopen')}>Request reopening</button>}
       </>}
       {resource === 'users' && row.id !== user.ID && <button className="button" onClick={() => setAction('access')}>Change access</button>}
     </div>
+    {resource === 'periods' && Boolean(row.snapshot_id) && <p className="muted" id={'export-scope-' + id}>The bundle includes this period’s snapshot and the workspace audit history through its close checkpoint.</p>}
     {action && <DecisionDialog kind={action} row={row} close={() => setAction('')} save={save} />}
   </div>;
 }

@@ -16,6 +16,8 @@ Imported files are restricted by request bytes, rows, and processing time. The a
 
 Slog diagnostics include request and job identifiers, durations and operation classes. They omit request bodies, credentials, and source filenames. Keep application logs, the database, backups, and exports on access-controlled storage. Access administrators and the database operator are trusted. A database administrator who controls all records can rewrite an unanchored chain. Retain external audit checkpoints for periods requiring independent verification.
 
+An evidence bundle contains the selected period snapshot and the entire workspace audit chain up to the close checkpoint. Treat it as workspace-wide financial evidence when sharing it. The chain includes historical investigation notes and decision rationale. A close is rejected if its evidence would exceed 80 MiB in the ZIP or in its expanded files. Reducing the period's range can help when the snapshot drives the limit. Audit history contributes to the same limit across all periods in the workspace.
+
 ## Backup and restore
 
 Create an encrypted or otherwise protected custom-format dump under a restricted local directory.

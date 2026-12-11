@@ -22,7 +22,7 @@ For local builds, use Go 1.27.5, Node 24, npm, and PostgreSQL 18. Set `DATABASE_
 - Preview and confirm supported source reports. Review row diagnostics and quarantined evidence in the import and exception views.
 - Reconcile ledger postings to activity, activity to payouts, and payouts to bank movements. Inspect monetary calculations, rule versions, source references, and unresolved candidates.
 - Propose a manual allocation, adjustment, or reversal. An independent approver decides before the workbench writes financial state. Adjustment exports contain accounting instructions and require separate external posting.
-- Compare rules using a historical evidence cutoff. Prepare and verify a close period, close it as an approver, and export an evidence ZIP. Save the hash independently if the checkpoint will be used for later tamper detection.
+- Compare rules using a historical evidence cutoff. Prepare and verify a close period, close it as an approver, and export an evidence ZIP. It contains the period snapshot and the audit history for the whole workspace through its close checkpoint. Save the hash independently if the checkpoint will be used for later tamper detection.
 
 Use the standalone CLI for scenario generation and verification:
 

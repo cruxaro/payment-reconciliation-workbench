@@ -15,6 +15,8 @@ import (
 
 const MaxBundle = 80 << 20
 
+var ErrBundleLimit = errors.New("close evidence exceeds the 80 MiB bundle limit")
+
 type manifest struct {
 	Version    int
 	Checkpoint Checkpoint
@@ -65,6 +67,31 @@ func DigestJSON(raw []byte) (string, error) {
 }
 
 func Export(output io.Writer, snapshot []byte, events []Event, head Checkpoint) error {
+	return exportBundle(output, snapshot, events, head, MaxBundle)
+}
+
+func closeReport(model snapshotModel, head Checkpoint) []byte {
+	return []byte(fmt.Sprintf("Payment Reconciliation Workbench\nClose period %d\nEvidence cutoff %d\nAudit checkpoint %s\n", model.Period, model.Cutoff, head.Hash))
+}
+
+type bundleWriter struct {
+	output    io.Writer
+	remaining int
+}
+
+func (w *bundleWriter) Write(data []byte) (int, error) {
+	if len(data) > w.remaining {
+		return 0, ErrBundleLimit
+	}
+	n, err := w.output.Write(data)
+	w.remaining -= n
+	return n, err
+}
+
+func exportBundle(output io.Writer, snapshot []byte, events []Event, head Checkpoint, limit int) error {
+	if len(snapshot) > limit {
+		return ErrBundleLimit
+	}
 	if err := Verify(events, head); err != nil {
 		return err
 	}
@@ -76,8 +103,7 @@ func Export(output io.Writer, snapshot []byte, events []Event, head Checkpoint) 
 	if err != nil {
 		return err
 	}
-	data := map[string][]byte{"snapshot.json": snapshot, "audit.json": chain,
-		"close-report.txt": []byte(fmt.Sprintf("Payment Reconciliation Workbench\nClose period %d\nEvidence cutoff %d\nAudit checkpoint %s\n", model.Period, model.Cutoff, head.Hash))}
+	data := map[string][]byte{"snapshot.json": snapshot, "audit.json": chain, "close-report.txt": closeReport(model, head)}
 	m := manifest{Version: 1, Checkpoint: head, SHA256: map[string]string{}}
 	for name, body := range data {
 		m.SHA256[name] = digest(body)
@@ -86,9 +112,14 @@ func Export(output io.Writer, snapshot []byte, events []Event, head Checkpoint) 
 	if err != nil {
 		return err
 	}
-	writer := zip.NewWriter(output)
+	writer := zip.NewWriter(&bundleWriter{output: output, remaining: limit})
 	names := make([]string, 0, len(data))
-	for name := range data {
+	remaining := limit
+	for name, file := range data {
+		remaining -= len(file)
+		if remaining < 0 {
+			return ErrBundleLimit
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -107,7 +138,7 @@ func Export(output io.Writer, snapshot []byte, events []Event, head Checkpoint) 
 func VerifyBundle(reader io.ReaderAt, size int64, external string) (Checkpoint, error) {
 	var m manifest
 	if size <= 0 || size > MaxBundle {
-		return m.Checkpoint, errors.New("bundle size exceeds the supported limit")
+		return m.Checkpoint, ErrBundleLimit
 	}
 	z, err := zip.NewReader(reader, size)
 	if err != nil {
@@ -125,7 +156,7 @@ func VerifyBundle(reader io.ReaderAt, size int64, external string) (Checkpoint, 
 		}
 		delete(permitted, entry.Name)
 		if entry.UncompressedSize64 > uint64(remaining) {
-			return m.Checkpoint, errors.New("expanded bundle exceeds the supported limit")
+			return m.Checkpoint, ErrBundleLimit
 		}
 		file, err := entry.Open()
 		if err != nil {
@@ -138,7 +169,7 @@ func VerifyBundle(reader io.ReaderAt, size int64, external string) (Checkpoint, 
 		}
 		remaining -= int64(len(raw))
 		if remaining < 0 {
-			return m.Checkpoint, errors.New("expanded bundle exceeds the supported limit")
+			return m.Checkpoint, ErrBundleLimit
 		}
 		files[entry.Name] = raw
 	}
@@ -163,8 +194,14 @@ func VerifyBundle(reader io.ReaderAt, size int64, external string) (Checkpoint, 
 	if err := Verify(events, m.Checkpoint); err != nil {
 		return m.Checkpoint, err
 	}
-	_, err = checkSnapshot(files["snapshot.json"], events)
-	return m.Checkpoint, err
+	model, err := checkSnapshot(files["snapshot.json"], events)
+	if err != nil {
+		return m.Checkpoint, err
+	}
+	if !bytes.Equal(files["close-report.txt"], closeReport(model, m.Checkpoint)) {
+		return m.Checkpoint, errors.New("close report differs from the verified snapshot and checkpoint")
+	}
+	return m.Checkpoint, nil
 }
 
 func checkSnapshot(raw []byte, events []Event) (snapshotModel, error) {
