@@ -57,6 +57,50 @@ func TestAmbiguityAndBudget(t *testing.T) {
 	}
 }
 
+func TestReferenceOverflowReportsBothSidesAtPeriodBoundary(t *testing.T) {
+	left := evidence(1, 1, 100, "payout_initiated", "same")
+	left.Evidence.Effective = instant.AddDate(0, 0, -1)
+	values := []Item{left, evidence(2, 2, 100, "bank_credit", "same"),
+		evidence(3, 2, 100, "bank_credit", "same"), evidence(4, 2, 100, "bank_credit", "same"),
+		evidence(5, 2, 50, "bank_credit", "other")}
+	rule := rules
+	rule.MaxPool = 2
+	for _, from := range []time.Time{instant, left.Evidence.Effective} {
+		result := Run(t.Context(), relation, rule, values, from, instant.AddDate(0, 0, 1))
+		want := len(values)
+		if from.Equal(instant) {
+			want--
+		}
+		if len(result.Matches) != 0 || len(result.Findings) != want {
+			t.Fatal(result)
+		}
+		for i, finding := range result.Findings {
+			if finding.Kind != "candidate_pool_exceeded" || !finding.Trace.Incomplete || finding.EvidenceID != int64(len(values)-want+i+1) {
+				t.Fatal(finding)
+			}
+		}
+	}
+}
+
+func TestSubsetRejectsCompetingExplicitReferences(t *testing.T) {
+	payout := evidence(1, 1, 100, "payout_initiated", "payout-1")
+	bank := evidence(2, 2, 100, "bank_credit", "other-2")
+	result := Run(t.Context(), relation, rules, []Item{payout, bank}, time.Time{}, time.Time{})
+	if len(result.Matches) != 0 || len(result.Findings) != 2 {
+		t.Fatal(result)
+	}
+	for _, finding := range result.Findings {
+		if finding.Kind != "conflicting_reference" || !slices.Equal(finding.Trace.EvidenceIDs, []int64{1, 2}) {
+			t.Fatal(finding)
+		}
+	}
+	bank.Evidence.Reference = ""
+	result = Run(t.Context(), relation, rules, []Item{payout, bank}, time.Time{}, time.Time{})
+	if len(result.Matches) != 1 || result.Matches[0].Trace.Provenance != "mathematically_inferred" {
+		t.Fatal(result)
+	}
+}
+
 func TestPayoutTotalDoesNotAttestCoverage(t *testing.T) {
 	rel := domain.Relationship{LeftID: 1, RightID: 1, Kind: domain.ActivityPayout, Currency: "USD"}
 	charge, payout := evidence(1, 1, 100, "charge_captured", ""), evidence(2, 1, 100, "payout_initiated", "")

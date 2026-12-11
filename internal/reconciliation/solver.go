@@ -62,7 +62,7 @@ func (e *engine) solve(component []sided, anchored bool) {
 	}
 	trace := e.trace("bounded_subset", "unresolved", nil, nil)
 	trace.Candidates = len(component)
-	trace.Predicates = append(trace.Predicates, "configured UTC date window", "non-overlapping unique subset")
+	trace.Predicates = append(trace.Predicates, "configured date window", "non-overlapping unique subset")
 	mark := func(kind string, incomplete bool) {
 		trace.Incomplete = incomplete
 		trace.Ambiguous = !incomplete
@@ -78,6 +78,13 @@ func (e *engine) solve(component []sided, anchored bool) {
 	}
 	const maxSubsets = 40000
 	index := make(map[string][][]Item)
+	references := make(map[int64]string)
+	if !anchored {
+		for _, item := range component {
+			references[item.Evidence.ID] = normalizeReference(item.Evidence.Reference)
+		}
+	}
+	competing := make(map[int64]pair)
 	rightCount := 0
 	sets := make([]pair, 0)
 	remaining := e.rule.Budget
@@ -100,16 +107,33 @@ func (e *engine) solve(component []sided, anchored bool) {
 				if len(s.items)+len(possible) > e.rule.MaxSubset {
 					continue
 				}
-				compatible := true
+				compatible, conflicting := true, false
 				for _, a := range s.items {
+					leftRef := references[a.Evidence.ID]
 					for _, b := range possible {
 						if !e.near(a, b) {
 							compatible = false
 						}
+						rightRef := references[b.Evidence.ID]
+						if leftRef != "" && rightRef != "" && leftRef != rightRef {
+							conflicting = true
+						}
 					}
 				}
-				if compatible && e.linked(s.items, possible) {
-					sets = append(sets, pair{s.items, possible})
+				if !compatible || !e.linked(s.items, possible) {
+					continue
+				}
+				candidate := pair{s.items, possible}
+				if !conflicting {
+					sets = append(sets, candidate)
+					continue
+				}
+				for _, side := range [][]Item{candidate.left, candidate.right} {
+					for _, item := range side {
+						if _, seen := competing[item.Evidence.ID]; !seen {
+							competing[item.Evidence.ID] = candidate
+						}
+					}
 				}
 			}
 			return e.ctx.Err() == nil
@@ -150,6 +174,13 @@ func (e *engine) solve(component []sided, anchored bool) {
 			}
 		} else {
 			e.match(p.left, p.right, result)
+		}
+	}
+	for _, item := range component {
+		if candidate, found := competing[item.Evidence.ID]; found && !e.blocked[item.Evidence.ID] {
+			result := e.trace("bounded_subset", "unresolved", candidate.left, candidate.right)
+			result.Predicates = append(result.Predicates, "conflicting explicit references")
+			e.find("conflicting_reference", item.Item, result)
 		}
 	}
 }

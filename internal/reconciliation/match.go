@@ -280,21 +280,25 @@ func keys(e domain.Evidence, normal bool) []string {
 	out := make([]string, 0, len(fields))
 	for _, value := range fields {
 		if normal {
-			value = strings.Map(func(r rune) rune {
-				if r >= 'A' && r <= 'Z' {
-					return r + 32
-				}
-				if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') {
-					return r
-				}
-				return -1
-			}, value)
+			value = normalizeReference(value)
 		}
 		if value != "" {
 			out = append(out, value)
 		}
 	}
 	return out
+}
+
+func normalizeReference(value string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 32
+		}
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') {
+			return r
+		}
+		return -1
+	}, value)
 }
 
 func (e *engine) pairs(left, right []Item, normalized bool) {
@@ -361,6 +365,10 @@ func (e *engine) pairs(left, right []Item, normalized bool) {
 				e.find("candidate_pool_exceeded", entry.left, trace)
 			}
 			for _, item := range right {
+				trace := e.trace(pass, "incomplete", nil, []Item{item})
+				trace.Incomplete = true
+				trace.Predicates = append(trace.Predicates, "reference pass exceeded its candidate limit")
+				e.find("candidate_pool_exceeded", item, trace)
 				e.blocked[item.Evidence.ID] = true
 			}
 			return
@@ -369,7 +377,7 @@ func (e *engine) pairs(left, right []Item, normalized bool) {
 	for _, c := range all {
 		trace := e.trace(pass, "unresolved", []Item{c.left}, append(c.good, c.bad...))
 		trace.Candidates, trace.Rejected = len(c.good)+len(c.bad), len(c.bad)
-		trace.Predicates = append(trace.Predicates, "shared reference", "configured UTC date window")
+		trace.Predicates = append(trace.Predicates, "shared reference", "configured date window")
 		if len(c.good) == 1 && len(c.bad) == 0 && degrees[c.good[0].Evidence.ID] == 1 {
 			trace.Provenance = "source_reference"
 			if normalized {
