@@ -1,6 +1,6 @@
 # Verification
 
-The workbench is a private development build. The release acceptance criteria in the product brief remain open. See the [implementation checklist](checklist.md) and [known limitations](financial.md#known-limitations).
+The first release covers the documented import formats, three reconciliation relationships, independent financial decisions, read-only replay, and close evidence. See the [implementation checklist](checklist.md) and [known limitations](financial.md#known-limitations).
 
 ## Browser workflow
 
@@ -10,6 +10,14 @@ Playwright ran against PostgreSQL 18.6 and the real HTTP server on macOS. The te
 - [Settlement inspector](screenshots/settlement-inspector.png)
 - [Exception investigation](screenshots/exception-investigation.png)
 - [Mobile transaction inspector](screenshots/transactions-mobile.png)
+
+## Generated PostgreSQL scenario
+
+The generated scenario ran on the Ubuntu GitHub Actions runner using PostgreSQL 18.6 and Go 1.27.5. The USD data contains 10,080 charges, 168 partial refunds, 24 payout controls, and 26 bank movements, including split deposits. The workflow imports four source files and runs the ledger-to-activity, activity-to-payout, and payout-to-bank stages through the worker. It compares the signed payout units, missing ledger records, missing deposits, and fee variances against the generator's source totals. Run the same case with an isolated PostgreSQL owner connection.
+
+```sh
+WORKBENCH_SCENARIO_TEST=1 go test ./internal/storage -run '^TestPostgresGeneratedThreeStageReconciliation$' -count=1 -v
+```
 
 ## In-memory benchmarks
 
@@ -29,7 +37,7 @@ go test ./internal/ingestion ./internal/reconciliation -run '^$' -bench . -bench
 | Exact matching | 1,000,000 | 2.234 s | 4.34 GB |
 | Guarded subset search | 60 | 41.94 ms | 129.48 MB |
 
-The 60-item adversarial subset search returned incomplete and committed no match. The million-event results are microbenchmarks above the configured run limit. They do not establish an end-to-end import or reconciliation target. A separate on-host PostgreSQL 18.6 confirmation benchmark used Go 1.27.5 and a 10,000-row staged bank preview. The confirmation transaction, including record identity checks, audit append, and evidence inserts, took 641.8 ms (15,581 rows per second) and allocated 115.60 MB in Go. The measurement excludes preview and upload and is a single timed sample. Larger PostgreSQL imports, historical replay duration, and audit throughput remain unmeasured.
+The 60-item adversarial subset search returned incomplete and committed no match. The million-event results are microbenchmarks above the configured run limit. A separate on-host PostgreSQL 18.6 confirmation benchmark used Go 1.27.5 and a 10,000-row staged bank preview. The confirmation transaction, including record identity checks, audit append, and evidence inserts, took 641.8 ms (15,581 rows per second) and allocated 115.60 MB in Go. The measurement excludes preview and upload and is a single timed sample. Historical replay duration and audit throughput remain unmeasured.
 
 ```sh
 go test ./internal/storage -run '^$' -bench '^BenchmarkConfirmPostgres10k$' -benchtime=1x -count=1 -benchmem

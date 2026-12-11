@@ -98,7 +98,14 @@ jobs:
           docker compose up --build --wait
           curl --fail http://127.0.0.1:8074/readyz
       - name: Verify browser workflows
+        env:
+          WORKBENCH_SCREENSHOTS: ${{ runner.temp }}/workbench-screenshots
         run: make e2e
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: workbench-screenshots
+          path: ${{ runner.temp }}/workbench-screenshots
+          if-no-files-found: error
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: failure()
         with:

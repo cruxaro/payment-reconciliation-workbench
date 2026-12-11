@@ -7,7 +7,7 @@ Recon Workbench is a self-hosted application for comparing accounting postings, 
 Install Docker with Compose and OpenSSL, then run:
 
 ```sh
-git clone https://github.com/orivstelq/payment-reconciliation-workbench.git
+git clone --branch v0.1.0 https://github.com/orivstelq/payment-reconciliation-workbench.git
 cd payment-reconciliation-workbench
 make configure
 docker compose up --build --wait
