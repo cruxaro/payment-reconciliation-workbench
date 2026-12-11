@@ -1,0 +1,177 @@
+package reconciliation
+
+import (
+	"math/big"
+	"sort"
+
+	"github.com/orivstelq/payment-reconciliation-workbench/internal/domain"
+)
+
+type sided struct {
+	Item
+	left bool
+}
+
+func (e *engine) combinations(left, right []Item) {
+	sorted := make([]sided, 0, len(left)+len(right))
+	for _, item := range left {
+		if !e.blocked[item.Evidence.ID] {
+			sorted = append(sorted, sided{item, true})
+		}
+	}
+	for _, item := range right {
+		if !e.blocked[item.Evidence.ID] {
+			sorted = append(sorted, sided{item, false})
+		}
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		a, b := sorted[i].Evidence, sorted[j].Evidence
+		if !a.Effective.Equal(b.Effective) {
+			return a.Effective.Before(b.Effective)
+		}
+		return a.ID < b.ID
+	})
+	for start := 0; start < len(sorted); {
+		if e.ctx.Err() != nil {
+			return
+		}
+		end := start + 1
+		for end < len(sorted) && day(sorted[end].Evidence.Effective)-day(sorted[end-1].Evidence.Effective) <= int64(e.rule.WindowDays) {
+			end++
+		}
+		e.solve(sorted[start:end])
+		start = end
+	}
+}
+
+type subset struct {
+	items []Item
+	key   string
+}
+type pair struct{ left, right []Item }
+
+func (e *engine) solve(component []sided) {
+	var left, right []Item
+	for _, item := range component {
+		if item.left {
+			left = append(left, item.Item)
+		} else {
+			right = append(right, item.Item)
+		}
+	}
+	if len(left) == 0 || len(right) == 0 || !e.linked(left, right) {
+		return
+	}
+	trace := e.trace("bounded_subset", "unresolved", nil, nil)
+	trace.Candidates = len(component)
+	trace.Predicates = append(trace.Predicates, "configured UTC date window", "non-overlapping unique subset")
+	mark := func(kind string, incomplete bool) {
+		trace.Incomplete = incomplete
+		trace.Ambiguous = !incomplete
+		for _, item := range component {
+			current := trace
+			current.EvidenceIDs = []int64{item.Evidence.ID}
+			e.find(kind, item.Item, current)
+		}
+	}
+	if len(component) > e.rule.MaxPool {
+		mark("candidate_pool_exceeded", true)
+		return
+	}
+	const maxSubsets = 40000
+	index := make(map[string][][]Item)
+	rightCount := 0
+	sets := make([]pair, 0)
+	remaining := e.rule.Budget
+	completeRight := enumerate(right, e.rule.MaxSubset, &remaining, func(s subset) bool {
+		if e.ctx.Err() != nil || rightCount >= maxSubsets {
+			return false
+		}
+		rightCount++
+		index[s.key] = append(index[s.key], s.items)
+		return true
+	})
+	completeLeft := false
+	if completeRight {
+		completeLeft = enumerate(left, e.rule.MaxSubset, &remaining, func(s subset) bool {
+			for _, possible := range index[s.key] {
+				if remaining == 0 || len(sets) >= maxSubsets || e.ctx.Err() != nil {
+					return false
+				}
+				remaining--
+				if len(s.items)+len(possible) > e.rule.MaxSubset {
+					continue
+				}
+				compatible := true
+				for _, a := range s.items {
+					for _, b := range possible {
+						if !e.near(a, b) {
+							compatible = false
+						}
+					}
+				}
+				if compatible && e.linked(s.items, possible) {
+					sets = append(sets, pair{s.items, possible})
+				}
+			}
+			return e.ctx.Err() == nil
+		})
+	}
+	trace.Operations = e.rule.Budget - remaining
+	if !completeRight || !completeLeft {
+		mark("solver_budget_exceeded", true)
+		return
+	}
+	usage := make(map[int64]int)
+	for _, p := range sets {
+		for _, item := range p.left {
+			usage[item.Evidence.ID]++
+		}
+		for _, item := range p.right {
+			usage[item.Evidence.ID]++
+		}
+	}
+	for _, p := range sets {
+		result := e.trace("bounded_subset", "unresolved", p.left, p.right)
+		result.Candidates, result.Operations, result.Predicates = trace.Candidates, trace.Operations, trace.Predicates
+		result.Provenance = "mathematically_inferred"
+		shared := false
+		for _, id := range result.EvidenceIDs {
+			if usage[id] > 1 {
+				shared = true
+			}
+		}
+		if shared {
+			result.Ambiguous = true
+			for _, item := range append(append([]Item{}, p.left...), p.right...) {
+				e.find("overlapping_candidates", item, result)
+			}
+		} else {
+			e.match(p.left, p.right, result)
+		}
+	}
+}
+
+func enumerate(items []Item, limit int, budget *int, visit func(subset) bool) bool {
+	selection := make([]Item, 0, limit)
+	var walk func(int, *big.Int) bool
+	walk = func(at int, total *big.Int) bool {
+		if len(selection) == limit {
+			return true
+		}
+		for i := at; i < len(items); i++ {
+			if *budget == 0 {
+				return false
+			}
+			*budget--
+			next := new(big.Int).Add(total, big.NewInt(items[i].Remaining))
+			selection = append(selection, items[i])
+			if !visit(subset{append([]Item{}, selection...), next.String()}) || !walk(i+1, next) {
+				return false
+			}
+			selection = selection[:len(selection)-1]
+		}
+		return true
+	}
+	return walk(0, new(big.Int))
+}
