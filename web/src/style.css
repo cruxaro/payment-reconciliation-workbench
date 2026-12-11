@@ -173,8 +173,14 @@ input::placeholder { color: #62776b; }
 .dropzone input::file-selector-button { background: #e8f0e9; color: var(--ink); border: 0; border-radius: 3px; padding: 3px 8px; margin-right: 6px; cursor: pointer; }
 .mapping { padding: 9px 10px; border: 1px solid var(--line); border-radius: 5px; }
 .mapping .form-grid { padding-top: 10px; }
-.toolbar { display: flex; gap: 8px; align-items: center; padding: 11px 13px; border-bottom: 1px solid var(--line-soft); }
-.toolbar select { width: auto; min-width: 120px; }
+.import-fields { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.summary-controls { display: grid; gap: 7px; }
+.summary-controls p, .comparison p { color: var(--muted); font-size: 12px; }
+.comparison { min-width: 0; }
+.comparison .panel-body { display: grid; gap: 8px; }
+.comparison tbody th { white-space: normal; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 11px 13px; border-bottom: 1px solid var(--line-soft); }
+.toolbar select { width: auto; min-width: 120px; max-width: 100%; }
 .search { min-width: 92px; width: min(100%, 260px); margin-right: auto; position: relative; }
 .search svg { position: absolute; top: 9px; left: 9px; color: var(--muted); }
 .search input { padding-left: 31px; }
@@ -189,6 +195,10 @@ input::placeholder { color: #62776b; }
 .record-properties, .inset { padding: 10px; border: 1px solid var(--line); border-radius: 5px; }
 .record-properties > summary { font-weight: 630; }
 .inset p, .detail-section p { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+.investigation-notes { margin: 0; padding: 0; list-style: none; }
+.investigation-notes li { padding: 6px 0; overflow-wrap: anywhere; }
+.investigation-notes p { color: var(--ink); white-space: pre-wrap; }
+.investigation-notes small { color: var(--muted); }
 .detail-section { border: 1px solid var(--line); border-radius: 5px; padding: 9px; min-width: 0; }
 .detail-section .table-scroll { margin-top: 7px; }
 .detail-section th, .detail-section td { padding-left: 7px; padding-right: 7px; }

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { flexRender, getCoreRowModel, getSortedRowModel, type SortingState, useReactTable } from '@tanstack/react-table';
 import { ArrowDown, ArrowDownUp, ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, Inbox, LoaderCircle, Search, X } from 'lucide-react';
 import { type Row, type User, text, label } from './api';
@@ -13,13 +13,13 @@ export function Empty({ title, children, action }: { title: string; children?: R
 }
 export function Pill({ value }: { value: unknown }) {
   const state = String(value ?? '');
-  const color = /approved|resolved|succeeded|closed|active|verified|ready/.test(state) && !/unresolved|inactive/.test(state)
-    ? 'good' : /failed|error|rejected|quarantined/.test(state) ? 'bad'
-      : /pending|open|warning|investigating|running|prepared|queued/.test(state) ? 'warn' : 'plain';
+  const color = /^(approved|resolved|succeeded|closed|active|verified|ready)$/.test(state)
+    ? 'good' : /failed|error|rejected|quarantined|mismatch/.test(state) ? 'bad'
+      : /pending|open|warning|investigating|running|prepared|queued|unverified/.test(state) ? 'warn' : 'plain';
   return <span className={'pill ' + color}><i aria-hidden="true" />{label(value)}</span>;
 }
 export type Column = { key: string; title: string; render?: (row: Row) => ReactNode; mono?: boolean; wide?: boolean };
-export function Table({ data, columns, select, selected, caption }: { data: Row[]; columns: Column[]; select?: (id: number) => void; selected?: number | null; caption: string }) {
+export function Table({ data, columns, select, selected, caption }: { data: Row[]; columns: Column[]; select?: (id: number, trigger: HTMLButtonElement | null) => void; selected?: number | null; caption: string }) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const definitions = useMemo(() => columns.map(column => ({
     id: column.key, accessorFn: (row: Row) => row[column.key], header: column.title,
@@ -35,10 +35,10 @@ export function Table({ data, columns, select, selected, caption }: { data: Row[
     </th>)}{select && <th className="arrow"><span className="sr">Open details</span></th>}</tr>)}</thead>
     <tbody>{table.getRowModel().rows.map(item => {
       const row = item.original;
-      return <tr key={item.id} className={row.id === selected ? 'selected' : ''} onClick={select ? () => select(row.id) : undefined}>
+      return <tr key={row.id} className={row.id === selected ? 'selected' : ''} onClick={select ? event => select(row.id, event.currentTarget.querySelector('button.row-link')) : undefined}>
         {columns.map((column, index) => <td key={column.key} className={(column.mono ? 'mono' : '') + (column.wide ? ' col-wide' : '')}>
           {index === 0 && select
-            ? <button className="row-link" type="button" onClick={event => { event.stopPropagation(); select(row.id); }}>
+            ? <button className="row-link" type="button" onClick={event => { event.stopPropagation(); select(row.id, event.currentTarget); }}>
                 {column.render?.(row) ?? text(row[column.key])}</button>
             : column.render?.(row) ?? text(row[column.key])}
         </td>)}
@@ -89,7 +89,14 @@ export function Form({ children, label: title, submit }: { children: ReactNode; 
 }
 
 export function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  return <dialog className="modal" ref={node => { if (node && !node.open) node.showModal(); }} onCancel={event => { event.preventDefault(); close(); }} aria-label={title}>
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const trigger = document.activeElement;
+    const node = dialog.current;
+    node?.showModal();
+    return () => { node?.close(); if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus(); };
+  }, []);
+  return <dialog className="modal" ref={dialog} onCancel={event => { event.preventDefault(); close(); }} aria-label={title}>
     <div className="panel-heading"><h2>{title}</h2><button type="button" className="icon-button" onClick={close} aria-label="Close dialog"><X size={18} /></button></div>
     <div className="modal-body">{children}</div>
   </dialog>;

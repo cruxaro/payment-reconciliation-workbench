@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 
 const credentials = (name: string) => ({
@@ -70,6 +71,51 @@ async function upload(page: Page, format: string, account: string, name: string,
   await expect(page.getByRole('heading', { name: 'Import preview' })).toBeVisible();
   await page.getByRole('button', { name: 'Confirm import' }).click();
   await expect(page.getByRole('status').filter({ hasText: /Batch #\d+ .* accepted/ })).toBeVisible();
+}
+
+async function compareStripeReports(page: Page) {
+  const header = 'reporting_category,currency,count,gross,fee,net\n';
+  const summary = header + 'charge,USD,2,300.00,9.30,290.70\nrefund,USD,1,-25.00,0.00,-25.00\n';
+  const input = page.getByLabel('Stripe payout summary CSV (optional)');
+  const comparison = page.getByRole('region', { name: 'Stripe summary comparison' });
+  const digest = (data: string) => createHash('sha256').update(data).digest('hex');
+  await page.getByLabel('Source report').setInputFiles({ name: 'stripe.csv', mimeType: 'text/csv', buffer: Buffer.from(reports.activity) });
+  await input.setInputFiles({ name: 'summary.csv', mimeType: 'text/csv', buffer: Buffer.from(summary.replace('charge,USD,2', 'charge,USD,1')) });
+  await page.getByLabel('Reporting start (UTC, inclusive)').fill('2026-01-01');
+  await page.getByLabel('Reporting end (UTC, exclusive)').fill('2026-02-01');
+  await page.getByRole('button', { name: 'Preview import' }).click();
+  await expect(comparison.getByText('Mismatch', { exact: true })).toBeVisible();
+  const charge = comparison.getByRole('rowgroup').filter({ hasText: 'USD · Charge' });
+  await expect(charge.getByRole('row', { name: /Summary/ })).toContainText('Difference');
+  await expect(charge.getByRole('row', { name: /Summary/ }).getByRole('cell').nth(1)).toHaveText('1');
+  await expect(charge.getByRole('row', { name: /Itemized/ }).getByRole('cell').first()).toHaveText('2');
+  await expect(page.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
+  await comparison.scrollIntoViewIfNeeded();
+  await record(page, 'stripe-summary-mismatch', 'Payment Reconciliation Workbench');
+  const audit = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(audit.violations).toEqual([]);
+  await page.getByRole('button', { name: 'Discard preview' }).click();
+  await input.setInputFiles({ name: 'partial-summary.csv', mimeType: 'text/csv', buffer: Buffer.from(summary.replace('9.30,290.70', '9.30,290.71')) });
+  await page.getByRole('button', { name: 'Preview import' }).click();
+  await expect(comparison.getByText('Unverified', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm import' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Discard preview' }).click();
+  await input.setInputFiles({ name: 'summary.csv', mimeType: 'text/csv', buffer: Buffer.from(summary) });
+  await page.getByRole('button', { name: 'Preview import' }).click();
+  await expect(comparison.getByText('Verified', { exact: true })).toBeVisible();
+  await expect(comparison.getByRole('table')).toContainText('290.70 USD');
+  await expect(comparison.getByRole('table')).toContainText('−25.00 USD');
+  await comparison.getByText('Report SHA-256 digests').click();
+  await expect(comparison.getByText(digest(summary))).toBeVisible();
+  await expect(comparison.getByText(digest(reports.activity))).toBeVisible();
+  await page.getByRole('button', { name: 'Attach verified summary' }).click();
+  await expect(page.getByRole('status').filter({ hasText: /Verified summary attached to batch #/ })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'View 1 verified' }).click();
+  const dialog = page.getByRole('dialog', { name: /Verified summaries for batch/ });
+  await expect(dialog.getByRole('table')).toContainText('290.70 USD');
+  await expect(dialog.getByText(/2026-01-01 inclusive to 2026-02-01 exclusive/)).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close dialog' }).click();
 }
 
 async function run(page: Page, name: string) {
@@ -143,6 +189,7 @@ test('real import, match, approval, reversal, replay and close workflow', async 
 
   await nav(page, 'Import workbench');
   await upload(page, 'stripe_itemized', 'Northline Stripe', 'stripe.csv', reports.activity);
+  await compareStripeReports(page);
   await upload(page, 'payout_control', 'Northline Stripe', 'payout.csv', reports.payouts);
   await upload(page, 'camt053', 'Operations bank', 'bank.xml', reports.bank);
   await expect(page.getByRole('table', { name: 'Statement balance checks' })).toContainText('Verified');
@@ -171,8 +218,33 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await record(page, 'settlement-inspector', 'Payment Reconciliation Workbench');
 
   await nav(page, 'Exception queue');
-  await page.getByRole('button', { name: 'Missing in bank' }).click();
-  await expect(page.getByRole('heading', { name: 'Investigation', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Skip to content' }).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('main')).toBeFocused();
+  await expect(page).toHaveURL(/#\/exceptions$/);
+  await page.getByLabel('Filter by currency').selectOption('JPY');
+  await expect(page.getByText('No records match these filters')).toBeVisible();
+  await page.getByLabel('Filter by currency').selectOption('USD');
+  await page.getByLabel('Filter by relationship').selectOption({ label: 'USD ledger to Stripe' });
+  await expect(page.getByText('No records match these filters')).toBeVisible();
+  await page.getByLabel('Filter by relationship').selectOption({ label: 'USD payout to bank' });
+  const finding = page.getByRole('button', { name: 'Missing in bank' });
+  await finding.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Investigation', exact: true })).toBeFocused();
+  const sourceButton = page.getByRole('button', { name: /Inspect transaction #/ });
+  await sourceButton.press('Enter');
+  const source = page.getByRole('dialog', { name: /Source transaction #/ });
+  await expect(source).toContainText('193.90 USD');
+  await expect(source).toContainText('Northline Stripe');
+  await expect(source).toContainText('po_oc_2');
+  await expect(source.getByText('Source row')).toBeVisible();
+  await source.press('Escape');
+  await expect(sourceButton).toBeFocused();
+  await page.getByRole('button', { name: 'Close details' }).press('Enter');
+  await expect(finding).toBeFocused();
+  await finding.press('Enter');
+  const investigationAudit = await new AxeBuilder({page}).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(investigationAudit.violations).toEqual([]);
   await page.getByRole('button', { name: 'Add note or assign' }).click();
   await d.getByLabel('Investigation note').fill('Processor payout is absent from the imported bank statement.');
   await d.getByRole('button', { name: 'Save investigation' }).click();

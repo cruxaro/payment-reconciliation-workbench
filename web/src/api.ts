@@ -7,7 +7,13 @@ export type Session = { Name: string; NeedsSetup: boolean; RequiresSetupToken: b
 export type Listing = { Items: Row[]; More: boolean };
 export type Diagnostic = { Row: number; Code: string; Message: string };
 type StatementBalance = { Statement: number; Status: string; Reason?: string; Currency?: string; Opening?: string; Movement?: string; Closing?: string; Difference?: string };
-export type ImportReport = { Digest: string; Rows: number; Accepted: number; Quarantined: number; Errors: number; Diagnostics: Diagnostic[]; Sample: Record<string, unknown>[]; BalanceChecks?: StatementBalance[] };
+type ControlTotals = { Count: number; Gross: string; Fee: string; Net: string };
+export type StripeControl = {
+  Status: 'verified' | 'mismatch' | 'unverified'; Reason: string; AccountID: number; From: string; To: string;
+  ItemizedSHA256: string; SummarySHA256: string;
+  Groups: { Currency: string; Category: string; Expected: ControlTotals | null; Actual: ControlTotals | null; Match: boolean }[] | null;
+};
+export type ImportReport = { Digest: string; Rows: number; Accepted: number; Quarantined: number; Errors: number; Diagnostics: Diagnostic[]; Sample: Record<string, unknown>[]; BalanceChecks?: StatementBalance[]; StripeControl?: StripeControl | null };
 export type Preview = { Token: string; DuplicateID: number; Report: ImportReport };
 export type ConfirmedImport = { ID: number; Duplicate: boolean; Accepted: number; Quarantined: number; ExactDuplicates: number; Conflicts: number; Report: ImportReport };
 export type OverviewData = {

@@ -139,7 +139,7 @@ function App() {
     }
   };
   return <div className="workspace">
-    <a href="#main" className="skip">Skip to content</a>
+    <a href="#main" className="skip" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
     {menu && <button className="nav-shade" onClick={() => setMenu(false)} aria-label="Close navigation" />}
     <aside className={'sidebar ' + (menu ? 'visible' : '')}>
       <a href="#/overview" className="brand-link"><Brand /></a>

@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2, CircleAlert, Clock3, Download, FileCheck2, Landmark, ListChecks, Play, Plus, Radio, Scale, ShieldCheck, X } from 'lucide-react';
-import { amount, api, date, get, label, nested, number, type EvidenceOutcome, type OverviewData, options, post, type ReplayResult, type Row, rows, text, useDetail, useList, type User, utc } from './api';
+import { amount, api, date, get, label, nested, number, type EvidenceOutcome, type Listing, type OverviewData, options, post, type ReplayResult, type Row, rows, text, useDetail, useList, type User, utc } from './api';
 import { Busy, type Column, Dialog, Empty, ErrorLine, Field, Form, isOperator, Pages, Pill, Properties, Table, Toolbar } from './ui';
 
 const status = (row: Row) => <Pill value={row.status} />;
@@ -112,16 +112,42 @@ function RangeFields({ rules = false }: { rules?: boolean }) {
 }
 function readRange(data: FormData) { return { RelationshipID: number(data, 'RelationshipID'), RuleID: number(data, 'RuleID'), From: utc(data, 'From'), To: utc(data, 'To') }; }
 
+function ExceptionScope({ currency, relationship, change }: { currency: string; relationship: string; change: (currency: string, relationship: string) => void }) {
+  const relationships = useInfiniteQuery({
+    queryKey: ['exception-relationships'],
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api<Listing>('relationships?limit=100' + (pageParam ? '&after=' + pageParam : '')),
+    getNextPageParam: page => page.More ? page.Items.at(-1)?.id : undefined,
+  });
+  return <>
+    <select aria-label="Filter by currency" value={currency} onChange={event => change(event.target.value, relationship)}>
+      <option value="">All currencies</option>{currencyOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+    <select aria-label="Filter by relationship" value={relationship} onChange={event => change(currency, event.target.value)}>
+      <option value="">All relationships</option>{relationships.data?.pages.flatMap(page => options(page.Items)).map(option =>
+        <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+    {relationships.hasNextPage && <button type="button" className="button" disabled={relationships.isFetchingNextPage} onClick={() => relationships.fetchNextPage()}>Load more relationships</button>}
+    <ErrorLine error={relationships.error} />
+  </>;
+}
+
 export function DataView({ resource, user }: { resource: string; user: User }) {
   const client = useQueryClient();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
+  const [currency, setCurrency] = useState('');
+  const [relationship, setRelationship] = useState('');
   const [cursor, setCursor] = useState<number[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => { if (selected !== null) heading.current?.focus(); }, [selected]);
   const [dialog, setDialog] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState<unknown>();
   const params = { ...(query ? { q: query } : {}), ...(filter ? { status: filter } : {}),
+    ...(currency ? { currency } : {}), ...(relationship ? { relationship } : {}),
     ...(cursor.length ? { after: String(cursor.at(-1)) } : {}), limit: '30' };
   const list = useList(resource, params);
   const detail = useDetail(resource, selected);
@@ -129,6 +155,8 @@ export function DataView({ resource, user }: { resource: string; user: User }) {
   const action = resource === 'runs' && work ? 'Start reconciliation' : resource === 'periods' && work ? 'Create close period' : resource === 'users' ? 'Add user' : '';
   const items = list.data?.Items ?? [];
   const [title, note] = blank[resource];
+  const filtered = Boolean(query || filter || currency || relationship);
+  function changeFilters() { setSelected(null); setCursor([]); }
   const refresh = useCallback(async (path: string, input: object) => {
     await post(path, input, user);
     await client.invalidateQueries();
@@ -147,19 +175,22 @@ export function DataView({ resource, user }: { resource: string; user: User }) {
     </div>
     <div className={'data-layout ' + (selected !== null ? 'with-details' : '')}>
       <section className="panel">
-        <Toolbar query={query} update={value => { setQuery(value); setCursor([]); }}>
-          {statusFilters[resource] && <select aria-label="Filter by status" value={filter} onChange={event => { setFilter(event.target.value); setCursor([]); }}>
+        <Toolbar query={query} update={value => { setQuery(value); changeFilters(); }}>
+          {statusFilters[resource] && <select aria-label="Filter by status" value={filter} onChange={event => { setFilter(event.target.value); changeFilters(); }}>
             <option value="">All statuses</option>{statusFilters[resource].map(state => <option key={state} value={state}>{label(state)}</option>)}</select>}
+          {resource === 'exceptions' && <ExceptionScope currency={currency} relationship={relationship} change={(code, id) => {
+            setCurrency(code); setRelationship(id); changeFilters();
+          }} />}
         </Toolbar>
         {list.isPending ? <Busy /> : list.error ? <ErrorLine error={list.error} /> : items.length
-          ? <Table data={items} columns={columns[resource]} select={setSelected} selected={selected} caption={resource} />
-          : <Empty title={query || filter ? 'No records match these filters' : title}>{query || filter ? 'Adjust the search or status filter.' : note}</Empty>}
-        {(cursor.length > 0 || list.data?.More) && <Pages depth={cursor.length} more={Boolean(list.data?.More)} previous={() => setCursor(cursor.slice(0, -1))}
-          next={() => { if (items.length) setCursor([...cursor, items.at(-1)!.id]); }} />}
+          ? <Table data={items} columns={columns[resource]} select={(id, button) => { trigger.current = button; setSelected(id); }} selected={selected} caption={resource} />
+          : <Empty title={filtered ? 'No records match these filters' : title}>{filtered ? 'Adjust the search or filters.' : note}</Empty>}
+        {(cursor.length > 0 || list.data?.More) && <Pages depth={cursor.length} more={Boolean(list.data?.More)} previous={() => { setSelected(null); setCursor(cursor.slice(0, -1)); }}
+          next={() => { if (items.length) { setSelected(null); setCursor([...cursor, items.at(-1)!.id]); } }} />}
       </section>
       {selected !== null && <section className="panel inspector" aria-label="Record details" key={selected}>
-        <div className="panel-heading"><div><h2>{resource === 'exceptions' ? 'Investigation' : 'Record details'}</h2><p>Record #{selected}</p></div>
-          <button className="icon-button" type="button" aria-label="Close details" onClick={() => setSelected(null)}><X size={18} /></button></div>
+        <div className="panel-heading"><div><h2 ref={heading} tabIndex={-1}>{resource === 'exceptions' ? 'Investigation' : 'Record details'}</h2><p>Record #{selected}</p></div>
+          <button className="icon-button" type="button" aria-label="Close details" onClick={() => { setSelected(null); trigger.current?.focus(); }}><X size={18} /></button></div>
         {detail.isPending ? <Busy /> : detail.error || !detail.data ? <ErrorLine error={detail.error} />
           : <Inspector resource={resource} row={detail.data} user={user} save={refresh} />}
       </section>}
@@ -213,6 +244,33 @@ function RunBalances({ value, currency, title }: { value: unknown; currency: unk
   ]} />;
 }
 
+function ExceptionFinding({ row }: { row: Row }) {
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const evidenceID = typeof row.evidence_id === 'number' ? row.evidence_id : null;
+  const evidence = useDetail('events', sourceOpen ? evidenceID : null);
+  const trace = { ...nested(row.detail) };
+  for (const key of ['LeftAmount', 'RightAmount', 'Tolerance']) {
+    if (typeof row.currency === 'string' && typeof trace[key] === 'string' && /^-?\d+$/.test(trace[key])) trace[key] = amount(trace[key], row.currency);
+  }
+  const source = evidence.data;
+  return <>
+    <section className="inset"><h3>Source evidence</h3>
+      {evidenceID !== null ? <>
+        <Properties data={{ 'Source identifier': row.source_id, 'Event type': label(row.category), 'Net amount': amount(row.units, row.currency) }} />
+        <button className="button" onClick={() => setSourceOpen(true)}>Inspect transaction #{evidenceID}</button>
+      </> : <p>{row.import_id ? 'Linked to import batch #' + row.import_id + '. No individual transaction is linked.' : 'No source transaction or import batch is linked.'}</p>}
+    </section>
+    <details className="record-properties"><summary>Finding details</summary><Properties data={trace} /></details>
+    {sourceOpen && <Dialog title={'Source transaction #' + evidenceID} close={() => setSourceOpen(false)}>
+      {evidence.isPending ? <Busy /> : evidence.error ? <ErrorLine error={evidence.error} /> : source && <Properties data={{
+        'Source identifier': source.source_id, 'Account': source.account, 'Event type': label(source.category),
+        'Effective date (UTC)': date(source.effective), 'Net amount': amount(source.units, source.currency),
+        'Reference': source.reference, 'Payout': source.payout, 'Import batch': source.import_id, 'Source row': source.row_number,
+      }} />}
+    </Dialog>}
+  </>;
+}
+
 function Inspector({ resource, row, user, save }: { resource: string; row: Row; user: User; save: (path: string, input: object) => Promise<void> }) {
   const [action, setAction] = useState('');
   const [message, setMessage] = useState('');
@@ -239,9 +297,10 @@ function Inspector({ resource, row, user, save }: { resource: string; row: Row; 
       columns={[asLabel('side', 'Side'), { key: 'source_id', title: 'Source', mono: true }, { key: 'account', title: 'Account' },
         { key: 'units', title: 'Allocated', render: leg => amount(leg.units, row.currency), mono: true }]} />
       <div className="inset"><h3>Decision trace</h3><Properties data={trace} /></div></>}
-    {resource === 'exceptions' && <><div className="inset"><h3>Finding</h3><Properties data={nested(row.detail)} /></div>
-      <MiniTable title="Investigation history" value={rows(row.notes).map((entry, i) => ({ ...entry, id: i + 1 }))}
-        columns={[{ key: 'note', title: 'Note', wide: true }, { key: 'actor', title: 'Actor' }, dateColumn('occurred_at', 'Recorded (UTC)', true)]} /></>}
+    {resource === 'exceptions' && <><ExceptionFinding row={row} />
+      <section className="inset"><h3>Investigation history</h3>{rows(row.notes).length ? <ul className="investigation-notes">
+        {rows(row.notes).map((entry, i) => <li key={i}><p>{text(entry.note)}</p><small>{text(entry.actor)} · {date(entry.occurred_at, true)} UTC</small></li>)}
+      </ul> : <p>No investigation notes.</p>}</section></>}
     {resource === 'events' && <MiniTable title="Lifecycle evidence" value={row.related_events}
       columns={[{ key: 'source_id', title: 'Source identifier' }, asLabel('category', 'Category'), dateColumn('effective', 'Effective date'),
         { key: 'units', title: 'Amount', render: leg => amount(leg.units, row.currency) }]} />}
