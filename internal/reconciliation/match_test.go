@@ -182,6 +182,25 @@ func TestBusinessCalendarAgainstDailyCount(t *testing.T) {
 	}
 }
 
+func TestCompareOutcomesIdentifiesAllocationGroupAndFindingChanges(t *testing.T) {
+	legs := []domain.Leg{{EvidenceID: 1, Side: "left", Units: 100}, {EvidenceID: 2, Side: "right", Units: 100}}
+	baseline := Result{Matches: []domain.Match{{Legs: legs, Trace: domain.Trace{Pass: "exact_reference", RuleID: 1}}},
+		Findings: []domain.Finding{{EvidenceID: 2, Kind: "prior_finding"}}}
+	ordered := Result{Matches: []domain.Match{{Legs: []domain.Leg{legs[1], legs[0]}, Trace: domain.Trace{Pass: "exact_reference", RuleID: 9}}},
+		Findings: baseline.Findings}
+	if diff := CompareOutcomes(baseline, ordered); diff.Total != 0 || len(diff.Items) != 0 {
+		t.Fatal(diff)
+	}
+	reallocated := Result{Matches: []domain.Match{{Legs: []domain.Leg{legs[0], {EvidenceID: 3, Side: "right", Units: 100}},
+		Trace: domain.Trace{Pass: "signed_subset"}}}, Findings: []domain.Finding{{EvidenceID: 2, Kind: "bank_movement_unresolved"}}}
+	diff := CompareOutcomes(baseline, reallocated)
+	if diff.Total != 3 || diff.Items[0].EvidenceID != 1 || !slices.Equal(diff.Items[0].Reasons, []string{"allocation_group_changed", "matching_pass_changed"}) ||
+		diff.Items[1].EvidenceID != 2 || !slices.Equal(diff.Items[1].Reasons, []string{"allocation_removed", "findings_changed"}) ||
+		diff.Items[2].EvidenceID != 3 || !slices.Equal(diff.Items[2].Reasons, []string{"allocation_added"}) {
+		t.Fatal(diff)
+	}
+}
+
 func TestSubsetEnumerationAgreesWithOracle(t *testing.T) {
 	rng := rand.New(rand.NewPCG(42, 17))
 	for trial := 0; trial < 500; trial++ {

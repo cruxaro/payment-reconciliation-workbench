@@ -220,6 +220,7 @@ test('real import, match, approval, reversal, replay and close workflow', async 
   await page.getByRole('button', { name: 'Run isolated replay' }).click();
   await expect(page.getByRole('heading', { name: 'Replay outcomes' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Alternative rule', exact: true })).toBeVisible();
+  await expect(page.getByText('Both rules reached the same decisions.')).toBeVisible();
 
   await nav(page, 'Close management');
   await page.getByRole('button', { name: 'Create close period' }).click();

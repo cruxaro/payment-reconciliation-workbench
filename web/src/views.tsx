@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, CheckCircle2, CircleAlert, Clock3, Download, FileCheck2, Landmark, ListChecks, Play, Plus, Radio, Scale, ShieldCheck, X } from 'lucide-react';
-import { amount, api, date, get, label, nested, number, type OverviewData, options, post, type ReplayResult, type Row, rows, text, useDetail, useList, type User, utc } from './api';
+import { amount, api, date, get, label, nested, number, type EvidenceOutcome, type OverviewData, options, post, type ReplayResult, type Row, rows, text, useDetail, useList, type User, utc } from './api';
 import { Busy, type Column, Dialog, Empty, ErrorLine, Field, Form, isOperator, Pages, Pill, Properties, Table, Toolbar } from './ui';
 
 const status = (row: Row) => <Pill value={row.status} />;
@@ -315,7 +315,7 @@ const configGroups = [
   { key: 'accounts', title: 'Source accounts', columns: [{ key: 'label', title: 'Account name' }, asLabel('kind', 'Source type'), { key: 'entity', title: 'Legal entity' }] },
   { key: 'relationships', title: 'Relationships', columns: [{ key: 'label', title: 'Relationship' }, asLabel('kind', 'Stage'), { key: 'currency', title: 'Currency' }, { key: 'left_account', title: 'Left account' }, { key: 'right_account', title: 'Right account' }] },
   { key: 'rules', title: 'Rule versions', columns: [idColumn, { key: 'relationship_id', title: 'Relationship' },
-    { key: 'window_days', title: 'Window', render: row => `${text(row.window_days)} ${row.business_days ? 'business days' : 'calendar days'}` },
+    { key: 'window_days', title: 'Window', render: (row: Row) => `${text(row.window_days)} ${row.business_days ? 'business days' : 'calendar days'}` },
     { key: 'max_pool', title: 'Pool maximum' }, { key: 'max_subset', title: 'Subset maximum' }, { key: 'budget', title: 'Operations' }] },
   { key: 'fee-schedules', title: 'Fee schedules', columns: [idColumn, { key: 'account_id', title: 'Account' }, asLabel('category', 'Event type'), { key: 'currency', title: 'Currency' }, dateColumn('effective_from', 'Effective from')] },
   { key: 'mapping-profiles', title: 'Import mappings', columns: [{ key: 'label', title: 'Profile' }, { key: 'account_id', title: 'Account' }, { key: 'options', title: 'Format', render: (row: Row) => text(nested(row.options).Format) }] },
@@ -405,6 +405,12 @@ function RuleFields() {
   </div>;
 }
 
+function replayOutcome(value: EvidenceOutcome, currency: string) {
+  const details = value.Units === undefined ? [] : [amount(value.Units, currency), label(value.Pass)];
+  details.push(...(value.Findings ?? []).map(label));
+  return details.length ? details.join(' · ') : '—';
+}
+
 export function ReplayView({ user }: { user: User }) {
   const [result, setResult] = useState<ReplayResult>();
   const [compare, setCompare] = useState(false);
@@ -425,6 +431,15 @@ export function ReplayView({ user }: { user: User }) {
       <div className="replay-results">{panels.map(({ title, value }) => <div className="panel-body" key={title}><h3>{title}</h3><Properties data={{ Matches: value.Matches.length, Findings: value.Findings.length }} />
         <RunBalances value={value.Balances} currency={value.Currency} title={title + ' evidence balances'} />
         {value.Findings.length > 0 && <Table data={value.Findings.map((finding, index) => ({ ...finding, id: index + 1 }))} columns={[asLabel('Kind', 'Finding'), { key: 'EvidenceID', title: 'Evidence' }]} caption={title + ' findings'} />}</div>)}</div>
+      {result.Comparison && <div className="panel-body"><h3>Evidence differences</h3>
+        {result.Comparison.Total ? <><p>{result.Comparison.Total} changed evidence records{result.Comparison.Total > 100 ? ' · Showing the first 100' : ''}.</p>
+          <Table data={result.Comparison.Items.slice(0, 100).map(item => ({ ...item, id: item.EvidenceID }))}
+            columns={[{ key: 'EvidenceID', title: 'Evidence' },
+              { key: 'Baseline', title: 'Baseline', render: item => replayOutcome(item.Baseline as EvidenceOutcome, result.Baseline.Currency) },
+              { key: 'Alternative', title: 'Alternative', render: item => replayOutcome(item.Alternative as EvidenceOutcome, result.Baseline.Currency) },
+              { key: 'Reasons', title: 'Change', render: item => (item.Reasons as string[]).map(label).join(' · ') }]}
+            caption="Evidence differences" /></> : <p>Both rules reached the same decisions.</p>}
+      </div>}
     </section>}
   </div>;
 }

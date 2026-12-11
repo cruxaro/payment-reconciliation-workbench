@@ -14,7 +14,9 @@ export type OverviewData = {
   Totals: Record<string, number>;
   Partitions: Row[];
 };
-export type ReplayResult = { Cutoff: number; Baseline: Outcomes; Alternative?: Outcomes };
+export type ReplayComparison = { Total: number; Items: { EvidenceID: number; Baseline: EvidenceOutcome; Alternative: EvidenceOutcome; Reasons: string[] }[] };
+export type EvidenceOutcome = { Pass?: string; Units?: string; Findings?: string[] };
+export type ReplayResult = { Cutoff: number; Baseline: Outcomes; Alternative?: Outcomes; Comparison?: ReplayComparison };
 export type Outcomes = { Matches: { Legs: object[]; Trace: Record<string, unknown> }[]; Findings: { Kind: string; EvidenceID: number }[]; Currency: string; Balances: object[] };
 
 export class ApiError extends Error {

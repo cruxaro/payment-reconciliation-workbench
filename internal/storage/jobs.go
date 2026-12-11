@@ -141,7 +141,7 @@ func (s *Store) Compare(ctx context.Context, input RunInput) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"Cutoff": input.Cutoff, "Baseline": before, "Alternative": after}, nil
+	return map[string]any{"Cutoff": input.Cutoff, "Baseline": before, "Alternative": after, "Comparison": reconciliation.CompareOutcomes(before, after)}, nil
 }
 
 func snapshot(ctx context.Context, q Queryer, input RunInput, rel domain.Relationship, rule domain.Rule) ([]reconciliation.Item, error) {
