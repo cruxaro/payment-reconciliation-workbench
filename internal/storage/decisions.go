@@ -260,7 +260,7 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 	if check.State == "closed" {
 		return check, input, nil
 	}
-	var exceptions, importIssues, evidence int
+	var exceptions, importIssues, evidence, unreviewed int
 	var run bool
 	err = q.QueryRow(ctx, `WITH scope AS (
   SELECT e.id,e.audit_seq,e.import_id,e.account_id,e.currency,e.payout,e.category,e.effective
@@ -270,6 +270,7 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
   (SELECT count(*) FROM exception x JOIN scope s ON s.id=x.evidence_id WHERE x.relationship_id=$1 AND x.status<>'resolved'),
   (SELECT count(*) FROM exception x WHERE x.relationship_id IS NULL AND x.status<>'resolved' AND
     (x.evidence_id IN(SELECT id FROM scope) OR (x.evidence_id IS NULL AND x.import_id IN(SELECT import_id FROM scope)))),
+  (SELECT count(*) FROM close_unallocated($1,$2,$3) WHERE review_entry_id IS NULL),
   EXISTS(SELECT 1 FROM job WHERE relationship_id=$1 AND state='succeeded' AND date_from<=$2 AND date_to>=$3
     AND cutoff>=greatest(
       (SELECT coalesce(max(audit_seq),0) FROM scope),
@@ -282,7 +283,7 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
       (SELECT coalesce(max(v.audit_seq),0) FROM match_reversal v
        JOIN allocation a ON a.match_id=v.match_id JOIN scope s ON s.id=a.evidence_id WHERE a.relationship_id=$1)
     ))`,
-		input.RelationshipID, input.From, input.To).Scan(&evidence, &exceptions, &importIssues, &run)
+		input.RelationshipID, input.From, input.To).Scan(&evidence, &exceptions, &importIssues, &unreviewed, &run)
 	if err != nil {
 		return check, input, err
 	}
@@ -297,6 +298,9 @@ func CheckPeriod(ctx context.Context, q Queryer, id int64) (PeriodCheck, RunInpu
 	}
 	if importIssues > 0 {
 		check.Blockers = append(check.Blockers, fmt.Sprintf("%d source exceptions remain open", importIssues))
+	}
+	if unreviewed > 0 {
+		check.Blockers = append(check.Blockers, fmt.Sprintf("%d evidence records have unreviewed unallocated amounts", unreviewed))
 	}
 	return check, input, nil
 }

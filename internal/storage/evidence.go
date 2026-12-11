@@ -33,6 +33,8 @@ func collectClose(ctx context.Context, q Queryer, id int64, input RunInput) (jso
   'matches',(SELECT coalesce(jsonb_agg(g ORDER BY g.id),'[]') FROM g),
   'allocations',(SELECT coalesce(jsonb_agg(v ORDER BY v.match_id,v.evidence_id),'[]') FROM (SELECT a.match_id,a.evidence_id,a.side,a.units::text
     FROM allocation a WHERE a.match_id IN(SELECT id FROM g)) v),
+  'unallocated_evidence',(SELECT coalesce(jsonb_agg(v ORDER BY v.evidence_id),'[]') FROM (
+    SELECT evidence_id,currency,side,units::text,review_entry_id FROM close_unallocated($1,$2,$3)) v),
   'evidence',(SELECT coalesce(jsonb_agg(v ORDER BY v.id),'[]') FROM (SELECT id,import_id,account_id,category,currency,net::text,source_id,audit_seq FROM e2) v),
   'exceptions',(SELECT coalesce(jsonb_agg(x ORDER BY x.id),'[]') FROM x),
   'approvals',(SELECT coalesce(jsonb_agg(v ORDER BY v.proposal_id),'[]') FROM approval v JOIN p ON p.id=v.proposal_id),

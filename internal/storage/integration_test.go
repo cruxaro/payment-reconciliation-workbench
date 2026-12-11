@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -279,6 +280,97 @@ func TestPostgresPayoutFailureOutsideRunWindow(t *testing.T) {
 	err = s.DB.QueryRow(ctx, `SELECT kind,evidence_id,detail FROM run_finding WHERE job_id=$1`, second.ID).Scan(&kind, &evidence, &trace)
 	if err != nil || kind != "payout_failed" || evidence != left || len(trace.ControlIDs) != 1 {
 		t.Fatal(kind, evidence, trace, err)
+	}
+}
+
+func TestPostgresCloseRequiresReviewOfUnallocatedEvidence(t *testing.T) {
+	s := openTest(t)
+	rel, left, right := createFixture(t, s)
+	ctx := t.Context()
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	input := RunInput{RelationshipID: rel.ID, From: from, To: from.AddDate(0, 0, 10)}
+	var period int64
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		var err error
+		period, err = NewPeriod(ctx, tx, 1, input)
+		if err != nil {
+			return err
+		}
+		_, err = Queue(ctx, tx, 1, input)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.Claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model a covering run with a partial match and a missing or already closed finding.
+	if err := s.CommitJob(ctx, job, rel, reconciliation.Result{Matches: []domain.Match{{Legs: []domain.Leg{
+		{EvidenceID: left, Side: "left", Units: 50}, {EvidenceID: right, Side: "right", Units: 50},
+	}}}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		state, _, err := CheckPeriod(ctx, s.DB, period)
+		var expected []string
+		if want != 0 {
+			expected = []string{fmt.Sprintf("%d evidence records have unreviewed unallocated amounts", want)}
+		}
+		if err != nil || !slices.Equal(state.Blockers, expected) {
+			t.Fatalf("blockers %v, error %v, unreviewed want %d", state.Blockers, err, want)
+		}
+	}
+	review := func(key string, evidenceID int64, currency, amount string) int64 {
+		t.Helper()
+		var entry int64
+		if err := s.Write(ctx, func(tx pgx.Tx) error {
+			var exceptionID int64
+			if err := tx.QueryRow(ctx, `INSERT INTO exception(scope_key,relationship_id,evidence_id,kind,severity,detail)
+ VALUES($1,$2,$3,'candidate_pool_exceeded','warning','{}') RETURNING id`, key, rel.ID, evidenceID).Scan(&exceptionID); err != nil {
+				return err
+			}
+			proposal, err := Propose(ctx, tx, 1, ProposalInput{Kind: "journal", ExceptionID: exceptionID,
+				Currency: currency, Amount: amount, Debit: "variance", Credit: "cash", Rationale: "Review the fixture variance"})
+			if err != nil {
+				return err
+			}
+			if err := Decide(ctx, tx, 2, proposal, Decision{Approve: true, Rationale: "Checked fixture evidence"}); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, `SELECT id FROM journal WHERE proposal_id=$1`, proposal).Scan(&entry)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return entry
+	}
+	check(2)
+	review("wrong currency", left, "EUR", "0.50")
+	review("wrong amount", right, "USD", "0.49")
+	check(2)
+	leftEntry := review("left review", left, "USD", "0.50")
+	check(1)
+	rightEntry := review("right review", right, "USD", "0.50")
+	check(0)
+	if err := s.Write(ctx, func(tx pgx.Tx) error {
+		if _, err := PreparePeriod(ctx, tx, 1, period); err != nil {
+			return err
+		}
+		_, err := ClosePeriod(ctx, tx, 2, period)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		ID    int64  `json:"evidence_id"`
+		Units string `json:"units"`
+		Entry int64  `json:"review_entry_id"`
+	}
+	if err := s.DB.QueryRow(ctx, `SELECT body->'unallocated_evidence' FROM close_snapshot WHERE period_id=$1`, period).Scan(&rows); err != nil ||
+		len(rows) != 2 || rows[0].ID != left || rows[0].Units != "50" || rows[0].Entry != leftEntry ||
+		rows[1].ID != right || rows[1].Units != "50" || rows[1].Entry != rightEntry {
+		t.Fatal(rows, err)
 	}
 }
 
