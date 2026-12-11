@@ -33,6 +33,8 @@ go run ./cmd/reconcile verify --checkpoint CHECKPOINT_SHA256 close-evidence-1.zi
 
 Scenario files are synthetic. Import them explicitly and configure percentage and fixed fees for the relevant currencies. The standalone verifier also accepts a bundle without an external checkpoint and then checks its internal consistency.
 
+The generator supports up to 20,000 captures per currency so each fixture fits within the default import row limit.
+
 ## Documentation
 
 - [Supported import formats and CSV schemas](docs/formats.md)

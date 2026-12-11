@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      scale_fixture:
+        description: Run the generated 10,080-capture PostgreSQL scenario
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -40,6 +45,11 @@ jobs:
       - run: npm ci --prefix web --no-audit --no-fund
       - run: make checks
       - run: make race
+      - name: Verify three-stage reconciliation against generated source controls
+        if: inputs.scale_fixture
+        env:
+          WORKBENCH_SCENARIO_TEST: '1'
+        run: go test ./internal/storage -run '^TestPostgresGeneratedThreeStageReconciliation$' -count=1 -timeout=4m -v
       - name: Fuzz amount and bank parsing
         run: |
           go test ./internal/money -run '^$' -fuzz '^FuzzParse$' -fuzztime 8s

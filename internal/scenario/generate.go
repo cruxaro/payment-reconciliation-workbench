@@ -31,8 +31,11 @@ type Totals struct {
 }
 
 func Generate(options Options) error {
-	if options.Days < 1 || options.Days > 366 || options.Transactions < 1 || options.Transactions > 50000 || options.Directory == "" {
+	if options.Days < 1 || options.Days > 366 || options.Transactions < 1 || options.Directory == "" {
 		return fmt.Errorf("invalid scenario size or destination")
+	}
+	if options.Transactions > 20000/options.Days {
+		return fmt.Errorf("scenario exceeds 20,000 captures per currency; use fewer days or captures per day")
 	}
 	if err := os.Mkdir(options.Directory, 0700); err != nil {
 		return err
