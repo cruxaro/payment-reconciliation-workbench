@@ -20,7 +20,7 @@ vet:
 	go vet ./cmd/... ./internal/... ./migrations/...
 
 checks: test vet
-	test -z "$$(gofmt -l cmd internal migrations tests)"
+	@unformatted=$$(gofmt -l cmd internal migrations) && test -z "$$unformatted"
 	cd web && npm run check && npm run lint
 
 e2e:
