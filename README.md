@@ -3,11 +3,10 @@
 Recon Workbench is a self-hosted application for comparing accounting postings, payment activity, processor payouts, and bank movements. It records imported evidence and financial decisions with provenance, signed allocation legs, versioned rules, and an audit checkpoint. It can run in an empty workspace and uses local authentication.
 
 ## Run locally
-
-Sign in to GitHub CLI with access to the private repository. To use Compose, install Docker with Compose and OpenSSL before running the container commands.
+ To use Compose, install Docker with Compose and OpenSSL before running the container commands.
 
 ```sh
-gh repo clone cruxaro/payment-reconciliation-workbench -- --branch v0.1.0
+git clone --branch v0.1.0 https://github.com/cruxaro/payment-reconciliation-workbench.git
 cd payment-reconciliation-workbench
 make configure
 docker compose up --build --wait
@@ -37,7 +36,7 @@ The generator supports up to 20,000 captures per currency so each fixture fits w
 
 ## Documentation
 
-The [private v0.1.0 release](https://github.com/cruxaro/payment-reconciliation-workbench/releases/tag/v0.1.0) includes the original operator screenshot ZIP and its checksum manifest.
+The [v0.1.0 release](https://github.com/cruxaro/payment-reconciliation-workbench/releases/tag/v0.1.0) includes the original operator screenshot ZIP and its checksum manifest.
 
 - [Supported import formats and CSV schemas](docs/formats.md)
 - [Architecture and sources](docs/design.md)
